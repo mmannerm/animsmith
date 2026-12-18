@@ -141,7 +141,8 @@ and a representable, correctly sized value buffer.
 
 For an interval `start..end`, the stored range starts at `start * width`
 and contains `(end - start) * width` elements. Width is one for linear and
-step keys and three for cubic keys. For any retained key, its new value index
+step keys and three for cubic keys. The range contains the entire storage
+of every retained key, including both cubic tangents. Each new value index
 relative to the copied range addresses the original value, including the
 middle slot of a cubic triplet. Removing all keys from `end` onward leaves
 exactly `end` times and the prefix ending at that same storage boundary.
@@ -156,16 +157,16 @@ edits, error handling and the pose inside a cubic hold.
 $ cargo kani -p animsmith-core --lib --harness hold_advances_or_refuses
 ```
 
-For any finite `f32` final time and arbitrary `f64` duration, Kani checks
-the production `hold_end` helper. A successful extension has a finite,
-positive duration and a finite, strictly later time. Kani compares the
+For arbitrary `f32` final times and `f64` durations, Kani checks the
+production `hold_end` helper. Success requires two finite, strictly
+ordered times and a finite positive duration. Kani compares the
 result with the previous timestamp calculation, `last + (seconds as f32)`.
 Every valid result must survive bit-for-bit. Refusal requires a nonfinite
 or non-advancing result. This preserves existing exact frame endpoints
 when a hold precedes gait alignment. The covers exercise a successful hold,
 a positive duration lost to rounding, and overflow.
 
-`hold_extend` now returns `Result<(), String>`. Callers must handle
+`hold_extend` returns `Result<(), String>`. Callers must handle
 refusal. Rust tests check atomicity when a later track fails, and the
 CLI tests check publication. Run all three harnesses together with
 `cargo kani -p animsmith-core --lib`.

@@ -114,7 +114,9 @@ apply:
 - `drop_closing_endpoint = true`: remove one final key from every channel;
 - `hold_frames = N`: for positive `N`, duplicate the final pose after
   `N / fps` seconds. Assembly refuses before publication if any appended
-  time would overflow or fail to advance at `f32` precision.
+  time would overflow or fail to advance at `f32` precision. Each track
+  must have finite, strictly increasing times and one complete value or
+  cubic triplet per time.
 - `gait_anchor = true`: explicitly declare an in-place cyclic gait and run the
   measured gait-anchor transform using the selected `animsmith.toml` rig
   configuration. Assembly refuses before publication when the Root role (or

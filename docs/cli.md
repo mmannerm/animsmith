@@ -357,7 +357,9 @@ value after a finite, positive duration. The duration is rounded to `f32`
 before addition. If the sum overflows or rounds back to the last key
 on any track, the command exits 2 without publishing output. Use a longer
 hold if the increment is too small. Cubic holds zero the old outgoing
-tangent and both new tangents to keep the pose flat.
+tangent and both new tangents to keep the pose flat. As with slicing,
+holds require finite, strictly increasing input times and one complete
+value or cubic triplet per time.
 
 `transform --gait-anchor` is an explicit declaration that each selected clip
 is an in-place cyclic gait. Before rewriting, it samples the configured Root

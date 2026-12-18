@@ -1760,6 +1760,7 @@ fn slice_and_hold_reject_invalid_timing_and_mismatched_tracks() {
     for (start, end, fps) in [
         (0.0, 0.5, 0.0),
         (0.0, 0.5, -1.0),
+        (0.0, 0.5, 1e-39),
         (0.0, 0.5, f64::INFINITY),
         (0.0, 0.5, f64::NAN),
         (0.5, 0.25, FPS),
@@ -1769,19 +1770,19 @@ fn slice_and_hold_reject_invalid_timing_and_mismatched_tracks() {
         assert!(slice(&mut clip, start, end, fps).is_err());
         assert_eq!(format!("{clip:?}"), before);
     }
-    clip.tracks[1].times.push(2.0);
-    let before = format!("{clip:?}");
-    assert!(
-        slice(&mut clip, 0.0, 0.5, FPS)
-            .unwrap_err()
-            .contains("value_count_mismatch")
-    );
-    assert!(
-        hold_extend(&mut clip, 0.5)
-            .unwrap_err()
-            .contains("value_count_mismatch")
-    );
-    assert_eq!(format!("{clip:?}"), before);
+    let refuse = |clip: &mut Clip, reason: &str| {
+        let before = format!("{clip:?}");
+        assert!(slice(clip, 0.0, 0.5, FPS).unwrap_err().contains(reason));
+        assert_eq!(format!("{clip:?}"), before);
+        assert!(hold_extend(clip, 0.5).unwrap_err().contains(reason));
+        assert_eq!(format!("{clip:?}"), before);
+    };
+    clip.tracks[1].times[1] = 0.0;
+    refuse(&mut clip, "times_not_strictly_increasing");
+    clip.tracks[1].times[1] = f32::NAN;
+    refuse(&mut clip, "non_finite_time");
+    clip.tracks[1].times.remove(1);
+    refuse(&mut clip, "value_count_mismatch");
 }
 
 #[test]

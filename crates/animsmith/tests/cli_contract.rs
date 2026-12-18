@@ -4819,6 +4819,7 @@ fn transform_refuses_invalid_times_without_publishing() {
         );
     }
     refuse(&["--slice=0:inf"], "window must be finite");
+    refuse(&["--slice=NaN:1"], "window must be finite");
     refuse(
         &["--hold-extend=1e-20"],
         "clip \"sway\": cannot hold track 0",

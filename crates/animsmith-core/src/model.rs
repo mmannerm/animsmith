@@ -483,6 +483,7 @@ fn edits_keep_whole_keys() {
     if (start..end).contains(&key) {
         let source = mode.value_index(key);
         assert_eq!(source, key * width + offset);
+        assert!(range.start <= key * width && (key + 1) * width <= range.end);
         assert!(range.contains(&source));
         assert_eq!(range.start + mode.value_index(key - start), source);
     }
