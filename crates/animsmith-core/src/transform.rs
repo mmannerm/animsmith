@@ -1037,8 +1037,9 @@ fn slice_preserves_strict_order() {
 }
 
 fn hold_end(last: f32, hold_s: f64) -> Option<f32> {
-    // Narrow once, after adding the requested duration to the authored time.
-    let end = (f64::from(last) + hold_s) as f32;
+    // Preserve the original f32 arithmetic. Adding in f64 can move an
+    // otherwise exact one-frame hold off the gait grid by one f32 step.
+    let end = last + hold_s as f32;
     (end.is_finite() && end > last).then_some(end)
 }
 
@@ -1047,22 +1048,23 @@ fn hold_end(last: f32, hold_s: f64) -> Option<f32> {
 fn hold_advances_or_refuses() {
     let (last, seconds): (f32, f64) = kani::any();
     kani::assume(last.is_finite());
-    let rounded = (f64::from(last) + seconds) as f32;
+    // Every previously valid timestamp must survive bit-for-bit.
+    let original = last + seconds as f32;
     match hold_end(last, seconds) {
         Some(end) => {
             assert!(seconds.is_finite() && seconds > 0.0);
             assert!(end.is_finite() && end > last);
-            assert_eq!(end.to_bits(), rounded.to_bits());
+            assert_eq!(end.to_bits(), original.to_bits());
             kani::cover!(last > 0.0, "strict extension");
         }
         None => {
-            assert!(!rounded.is_finite() || rounded <= last);
+            assert!(!original.is_finite() || original <= last);
             kani::cover!(
-                seconds > 0.0 && rounded == last,
+                seconds > 0.0 && original == last,
                 "positive hold lost to rounding"
             );
             kani::cover!(
-                seconds.is_finite() && rounded == f32::INFINITY,
+                seconds.is_finite() && original == f32::INFINITY,
                 "time overflow"
             );
         }
@@ -1070,7 +1072,7 @@ fn hold_advances_or_refuses() {
 }
 
 /// Duplicate the final value of each nonempty track after `hold_s` seconds.
-/// Round each new time to `f32` after adding in `f64`. Extend the duration to
+/// Add the duration in `f32` to each track's end. Extend the clip duration to
 /// cover the longest held end. Cubic holds clear the previous outgoing tangent
 /// and both new tangents so the appended segment is flat.
 ///

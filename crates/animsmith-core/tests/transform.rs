@@ -137,6 +137,25 @@ fn hold_extend_appends_final_pose() {
 }
 
 #[test]
+fn one_frame_hold_preserves_the_exact_gait_grid() {
+    let fps = 30_000.0 / 1_001.0;
+    let (skel, mut clip) = open_walk_at_fps(fps);
+    slice(&mut clip, 0.0, 12.0 / fps, fps).unwrap();
+
+    // Adding in f64 to the rounded frame 12 puts frame 13 one f32 step late.
+    hold_extend(&mut clip, 1.0 / fps).unwrap();
+    assert_eq!(clip.tracks[0].end_time(), (13.0 / fps) as f32);
+    align_gait_anchor(
+        &skel,
+        &mut clip,
+        &roles(&skel),
+        fps,
+        GaitTrajectoryPolicy::InPlace,
+    )
+    .expect("the exact one-frame hold must remain admissible");
+}
+
+#[test]
 fn gait_anchor_rotation_moves_phase_to_zero_losslessly() {
     let (skel, mut clip) = open_walk();
     let roles = roles(&skel);
@@ -1658,10 +1677,10 @@ fn hold_requires_a_representable_advance_on_every_track_before_editing() {
         assert_eq!(format!("{clip:?}"), before, "{seconds}");
     }
 
-    // At 1.0 the midpoint rounds to even. Narrowing the duration first
-    // would incorrectly reject this slightly larger, representable advance.
-    hold_extend(&mut clip, half_ulp + f64::EPSILON).unwrap();
-    assert_eq!(clip.tracks[0].end_time(), half_ulp as f32);
+    // At 1.0 the midpoint rounds to even. The next f32 duration advances.
+    let advance = (half_ulp as f32).next_up();
+    hold_extend(&mut clip, f64::from(advance)).unwrap();
+    assert_eq!(clip.tracks[0].end_time(), advance);
     assert_eq!(clip.tracks[1].end_time(), 1.0_f32.next_up());
     assert_eq!(clip.duration_s, f64::from(1.0_f32.next_up()));
 }

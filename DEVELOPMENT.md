@@ -158,9 +158,11 @@ $ cargo kani -p animsmith-core --lib --harness hold_advances_or_refuses
 
 For any finite `f32` final time and arbitrary `f64` duration, Kani checks
 the production `hold_end` helper. A successful extension has a finite,
-positive duration and a finite, strictly later time. The timestamp must
-match the sum in `f64` rounded to `f32`. Refusal requires that this sum
-cannot yield a finite, later key. The covers exercise a successful hold,
+positive duration and a finite, strictly later time. Kani compares the
+result with the previous timestamp calculation, `last + (seconds as f32)`.
+Every valid result must survive bit-for-bit. Refusal requires a nonfinite
+or non-advancing result. This preserves existing exact frame endpoints
+when a hold precedes gait alignment. The covers exercise a successful hold,
 a positive duration lost to rounding, and overflow.
 
 `hold_extend` now returns `Result<(), String>`. Callers must handle
