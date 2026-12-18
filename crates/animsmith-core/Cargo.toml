@@ -16,6 +16,9 @@ categories.workspace = true
 default-target = "x86_64-unknown-linux-gnu"
 targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [features]
 # Exposes `fixtures`: analytic walk-cycle and scale-reference builders shared
 # with this crate's integration tests and animsmith-testkit. Off by default so

@@ -190,6 +190,24 @@ so every committed example asset changes when the version does.
 each asset's content around that stamp, so a release refresh leaves the pins
 alone and a changed animation does not.
 
+## Sampling budget proofs
+
+Use [Kani](https://model-checking.github.io/kani/install-guide.html)
+0.68.0 on a 64-bit host to verify the sampling limits without allocating
+pose grids.
+
+```console
+$ RUSTC_WRAPPER= cargo kani -p animsmith-core --lib --harness sample::proofs
+```
+
+The four proofs check grid admission and admitted costs for arbitrary
+frame, bone and track counts, the retained byte calculation, checked cache
+sums, and the inclusive grid and cache limits. They cover the arithmetic
+behind the 256 MiB, 1,000,000 frame and 8,000,000 track evaluation ceilings.
+The cache tests still check when a grid is charged and reused. Allocator
+success and total process memory are outside the proofs. Kani is optional
+and runs separately from `just gates`.
+
 ## Golden Tests
 
 Golden tests include an env-gated reference test against licensed assets
