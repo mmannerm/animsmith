@@ -119,15 +119,44 @@ fn accepted_times_are_strict_and_unchanged() {
 
 #[cfg(kani)]
 #[kani::proof]
-fn held_times_recover_frame_count() {
-    let index: u8 = kani::any();
-    kani::assume(index >= 1 && index <= 31);
-    let i = index as usize;
+fn bounded_products_recover_frame_count() {
+    let index: usize = kani::any();
+    kani::assume(index > 0 && index < MAX_SAMPLES);
+    let n = index as f64;
+
+    // DEVELOPMENT.md bounds the rounded duration * fps for every finite
+    // assembly grid endpoint. Both ends of this wider interval are exact.
+    let product: f64 = kani::any();
+    let margin = n * f64::from(f32::EPSILON);
+    kani::assume(product >= n - margin && product <= n + margin);
+
+    // With positive inputs, only their product affects the decoder.
+    // Multiplication by one passes that arbitrary product through unchanged.
+    assert_eq!(FrameGrid { fps: 1.0 }.intervals(product), Some(n));
+    kani::cover!(index == 1 && product < n, "below the first frame");
+    kani::cover!(
+        index == MAX_SAMPLES - 1 && product == n - margin,
+        "last frame at the lower bound"
+    );
+    kani::cover!(
+        index == MAX_SAMPLES - 1 && product == n + margin,
+        "last frame at the upper bound"
+    );
+}
+
+#[test]
+fn fractional_rate_holds_round_trip_on_the_full_grid() {
     let fps = 30_000.0 / 1_001.0;
     let grid = FrameGrid { fps };
-    let previous = ((i - 1) as f64 / fps) as f32;
-    let emitted = grid.held_time(previous, i).unwrap();
-    assert_eq!(emitted.to_bits(), ((i as f64 / fps) as f32).to_bits());
-    assert_eq!(grid.intervals(f64::from(emitted)), Some(i as f64));
-    kani::cover!(i == 11, "recovered frame 11");
+    let mut previous = 0.0;
+    for index in 1..MAX_SAMPLES {
+        let time = grid.held_time(previous, index).unwrap();
+        assert_eq!(
+            time.to_bits(),
+            ((index as f64 / fps) as f32).to_bits(),
+            "frame {index}"
+        );
+        assert_eq!(grid.intervals(f64::from(time)), Some(index as f64));
+        previous = time;
+    }
 }
