@@ -2386,6 +2386,22 @@ mod tests {
         assert_eq!(format!("{:?}", candidate.tracks[0]), before);
     }
 
+    fn assert_cubic_refusal(track: Track, reason: FootCycleCubicSplineRefusalV1) {
+        let source = clip(1.0, vec![track]);
+        let before = format!("{source:?}");
+        let identity = plan(1.0, &[(0.0, 0.0), (1.0, 1.0)]);
+        for map in [non_identity_plan(1.0), identity] {
+            assert_error(
+                time_warp_clip_v1(&source, &map),
+                FootCycleClipWarpError::UnsupportedCubicSpline {
+                    track_index: 0,
+                    reason,
+                },
+            );
+            assert_eq!(format!("{source:?}"), before);
+        }
+    }
+
     #[test]
     fn varying_or_nonzero_tangent_cubic_tracks_refuse_atomically() {
         let cases = [
@@ -2413,31 +2429,8 @@ mod tests {
             ),
         ];
         for (values, reason) in cases {
-            let source = clip(
-                1.0,
-                vec![vec_track(
-                    Interpolation::CubicSpline,
-                    vec![0.0, 1.0],
-                    values,
-                )],
-            );
-            let before = format!("{source:?}");
-            assert_error(
-                time_warp_clip_v1(&source, &non_identity_plan(1.0)),
-                FootCycleClipWarpError::UnsupportedCubicSpline {
-                    track_index: 0,
-                    reason,
-                },
-            );
-            assert_eq!(format!("{source:?}"), before);
-            let identity = plan(1.0, &[(0.0, 0.0), (1.0, 1.0)]);
-            assert_error(
-                time_warp_clip_v1(&source, &identity),
-                FootCycleClipWarpError::UnsupportedCubicSpline {
-                    track_index: 0,
-                    reason,
-                },
-            );
+            let track = vec_track(Interpolation::CubicSpline, vec![0.0, 1.0], values);
+            assert_cubic_refusal(track, reason);
         }
     }
 
@@ -2461,23 +2454,8 @@ mod tests {
             ),
         ];
         for (values, reason) in cases {
-            let source = clip(
-                1.0,
-                vec![quat_track(
-                    Interpolation::CubicSpline,
-                    vec![0.0, 1.0],
-                    values,
-                )],
-            );
-            let before = format!("{source:?}");
-            assert_error(
-                time_warp_clip_v1(&source, &non_identity_plan(1.0)),
-                FootCycleClipWarpError::UnsupportedCubicSpline {
-                    track_index: 0,
-                    reason,
-                },
-            );
-            assert_eq!(format!("{source:?}"), before);
+            let track = quat_track(Interpolation::CubicSpline, vec![0.0, 1.0], values);
+            assert_cubic_refusal(track, reason);
         }
     }
 

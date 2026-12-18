@@ -1575,34 +1575,48 @@ fn gait_anchor_measures_ancestor_scale_in_model_space_trajectory() {
 
 #[test]
 fn hold_extend_handles_cubic_tracks() {
-    let (_, mut clip) = open_walk();
-    // Rebuild track 0 as CUBICSPLINE with zero tangents.
-    let orig = clip.tracks[0].clone();
-    let TrackValues::Vec3s(vals) = &orig.values else {
-        unreachable!()
-    };
-    let mut cubic_vals = Vec::new();
-    for v in vals {
-        cubic_vals.push(Vec3::ZERO);
-        cubic_vals.push(*v);
-        cubic_vals.push(Vec3::ZERO);
-    }
-    clip.tracks[0] = Track {
+    use animsmith_core::{TrackSample, sample_track};
+
+    let cubic = |property, values| Track {
+        bone: 0,
+        property,
         interpolation: Interpolation::CubicSpline,
-        values: TrackValues::Vec3s(cubic_vals),
-        ..orig.clone()
+        times: vec![0.0, 1.0],
+        values,
     };
-    let last_value = orig.key_vec3(orig.key_count() - 1).unwrap();
+    // Start with nonzero outgoing tangents. Copying them would bend the hold.
+    let (x, y, z, zero) = (Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO);
+    let q = Quat::from_xyzw(1.0, 0.0, 0.0, 0.0);
+    let t = Quat::IDENTITY;
+    let null = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+    let mut clip = Clip {
+        name: "hold".into(),
+        duration_s: 1.0,
+        tracks: vec![
+            cubic(
+                Property::Translation,
+                TrackValues::Vec3s(vec![z, x, y, x, z, y]),
+            ),
+            cubic(
+                Property::Rotation,
+                TrackValues::Quats(vec![q, t, q, t, -q, t]),
+            ),
+        ],
+    };
+
     hold_extend(&mut clip, 0.5);
-    let track = &clip.tracks[0];
-    assert_eq!(track.key_count(), orig.key_count() + 1);
-    assert_eq!(track.key_vec3(track.key_count() - 1), Some(last_value));
-    // The appended triplet has zero tangents (flat hold).
-    let TrackValues::Vec3s(v) = &track.values else {
-        unreachable!()
+    let [position, rotation] = &clip.tracks[..] else {
+        panic!()
     };
-    assert_eq!(v[v.len() - 3], Vec3::ZERO);
-    assert_eq!(v[v.len() - 1], Vec3::ZERO);
+    assert_eq!(position.times, [0.0, 1.0, 1.5]);
+    assert_eq!(rotation.times, position.times);
+    assert_eq!(sample_track(position, 1.25), TrackSample::Vec3(z));
+    assert_eq!(sample_track(rotation, 1.25), TrackSample::Quat(-q));
+    assert_eq!(vec3_values(position), [z, x, y, x, z, zero, zero, z, zero]);
+    let TrackValues::Quats(values) = &rotation.values else {
+        panic!()
+    };
+    assert_eq!(values, &[q, t, q, t, -q, null, null, -q, null]);
 }
 
 fn keyed_translation(bone: BoneId, times: Vec<f32>) -> Track {
@@ -1778,6 +1792,17 @@ fn gait_anchor_refuses_short_non_constant_tracks() {
     assert_eq!(format!("{clip:?}"), before);
 }
 
+fn held_cubic_track(tangent: Vec3) -> Track {
+    let held = Vec3::new(0.0, 2.0, 0.0);
+    Track {
+        bone: 0,
+        property: Property::Translation,
+        interpolation: Interpolation::CubicSpline,
+        times: vec![0.0, 0.5, 1.0],
+        values: TrackValues::Vec3s([tangent, held, tangent].repeat(3)),
+    }
+}
+
 /// #27: a *constant* CUBICSPLINE track is rotation-invariant, so
 /// alignment must skip it (not refuse the whole clip) and leave it
 /// byte-identical.
@@ -1785,18 +1810,7 @@ fn gait_anchor_refuses_short_non_constant_tracks() {
 fn gait_anchor_skips_constant_cubic_tracks() {
     let (skel, mut clip) = open_walk();
     let roles = roles(&skel);
-    // Constant cubic: same value at every key, zero tangents.
-    let held = Vec3::new(0.0, 2.0, 0.0);
-    let values: Vec<Vec3> = (0..3)
-        .flat_map(|_| [Vec3::ZERO, held, Vec3::ZERO])
-        .collect();
-    clip.tracks.push(Track {
-        bone: 0,
-        property: Property::Translation,
-        interpolation: Interpolation::CubicSpline,
-        times: vec![0.0, 0.5, 1.0],
-        values: TrackValues::Vec3s(values),
-    });
+    clip.tracks.push(held_cubic_track(Vec3::ZERO));
     let constant_before = clip.tracks.last().unwrap().clone();
 
     align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
@@ -1869,16 +1883,7 @@ fn gait_anchor_constant_track_past_duration_cannot_change_the_rotation_period() 
 fn gait_anchor_refuses_cubic_with_nonzero_tangents() {
     let (skel, mut clip) = open_walk();
     let roles = roles(&skel);
-    let held = Vec3::new(0.0, 2.0, 0.0);
-    let tangent = Vec3::new(1.0, 0.0, 0.0); // non-zero → curved segment
-    let values: Vec<Vec3> = (0..3).flat_map(|_| [tangent, held, tangent]).collect();
-    clip.tracks.push(Track {
-        bone: 0,
-        property: Property::Translation,
-        interpolation: Interpolation::CubicSpline,
-        times: vec![0.0, 0.5, 1.0],
-        values: TrackValues::Vec3s(values),
-    });
+    clip.tracks.push(held_cubic_track(Vec3::X));
     let before = clip.clone();
 
     let err = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)

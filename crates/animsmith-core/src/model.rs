@@ -2111,36 +2111,26 @@ mod tests {
             values: TrackValues::Vec3s(vec![Vec3::ZERO, Vec3::ZERO]),
             ..valid_track()
         };
-        let wrong_linear_value_count = Track {
-            values: TrackValues::Vec3s(Vec::new()),
-            ..valid_track()
-        };
-        let excess_linear_value_count = Track {
-            values: TrackValues::Vec3s(vec![Vec3::ZERO, Vec3::ZERO]),
-            ..valid_track()
-        };
-        let wrong_step_value_count = Track {
-            interpolation: Interpolation::Step,
-            times: vec![0.0, 1.0],
-            values: TrackValues::Vec3s(vec![Vec3::ZERO]),
-            ..valid_track()
-        };
-        let excess_step_value_count = Track {
-            interpolation: Interpolation::Step,
-            values: TrackValues::Vec3s(vec![Vec3::ZERO, Vec3::ZERO]),
-            ..valid_track()
-        };
-        let wrong_cubic_value_count = Track {
-            interpolation: Interpolation::CubicSpline,
-            times: vec![0.0, 1.0],
-            values: TrackValues::Vec3s(vec![Vec3::ZERO; 4]),
-            ..valid_track()
-        };
-        let excess_cubic_value_count = Track {
-            interpolation: Interpolation::CubicSpline,
-            values: TrackValues::Vec3s(vec![Vec3::ZERO; 4]),
-            ..valid_track()
-        };
+        for (interpolation, keys, values) in [
+            (Interpolation::Linear, 1, 0),
+            (Interpolation::Linear, 1, 2),
+            (Interpolation::Step, 2, 1),
+            (Interpolation::Step, 1, 2),
+            (Interpolation::CubicSpline, 2, 4),
+            (Interpolation::CubicSpline, 1, 4),
+        ] {
+            let track = Track {
+                interpolation,
+                times: (0..keys).map(|i| i as f32).collect(),
+                values: TrackValues::Vec3s(vec![Vec3::ZERO; values]),
+                ..valid_track()
+            };
+            assert_eq!(
+                validate_document_shape(&track_document(track)),
+                Err(track_error(0, TrackShapeViolation::ValueCountMismatch)),
+                "{interpolation:?} with {keys} keys and {values} values"
+            );
+        }
         let wrong_translation_value_type = Track {
             values: TrackValues::Quats(vec![Quat::IDENTITY]),
             ..valid_track()
@@ -2331,36 +2321,6 @@ mod tests {
                 "equal times",
                 track_document(equal_times),
                 track_error(0, TrackShapeViolation::TimesNotStrictlyIncreasing),
-            ),
-            (
-                "linear value count",
-                track_document(wrong_linear_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "linear excess value count",
-                track_document(excess_linear_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "step value count",
-                track_document(wrong_step_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "step excess value count",
-                track_document(excess_step_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "cubic value count",
-                track_document(wrong_cubic_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "cubic excess value count",
-                track_document(excess_cubic_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
             ),
             (
                 "translation value type",

@@ -211,22 +211,16 @@ fn hemisphere_normalization_flips_cubic_triplets_but_keeps_zero_dot_ties() {
     assert_eq!(values[7], qz, "zero-dot tie retains its supplied sign");
 }
 
+fn with_zero_tangents<T: Copy>(keys: impl IntoIterator<Item = T>, zero: T) -> Vec<T> {
+    keys.into_iter().flat_map(|v| [zero, v, zero]).collect()
+}
+
 #[test]
 fn removing_final_keys_keeps_cubic_alignment_and_retimes_duration() {
     let mut cubic = track(0, Property::Translation);
     cubic.interpolation = Interpolation::CubicSpline;
     cubic.times = vec![0.0, 0.5, 1.0];
-    cubic.values = TrackValues::Vec3s(vec![
-        Vec3::ZERO,
-        Vec3::X,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        Vec3::Y,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        Vec3::Z,
-        Vec3::ZERO,
-    ]);
+    cubic.values = TrackValues::Vec3s(with_zero_tangents([Vec3::X, Vec3::Y, Vec3::Z], Vec3::ZERO));
     let mut clip = Clip {
         name: "loop".into(),
         duration_s: 1.0,
@@ -255,27 +249,17 @@ fn duplicate_endpoint_track(
 ) -> Track {
     let times = vec![0.0, 0.5, 1.0, 1.5];
     let zero_quat = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+    let rotations = [
+        Quat::IDENTITY,
+        Quat::from_rotation_x(0.4),
+        -Quat::IDENTITY,
+        Quat::IDENTITY,
+    ];
     let values = match (property, interpolation) {
-        (Property::Rotation, Interpolation::CubicSpline) => TrackValues::Quats(vec![
-            zero_quat,
-            Quat::IDENTITY,
-            zero_quat,
-            zero_quat,
-            Quat::from_rotation_x(0.4),
-            zero_quat,
-            zero_quat,
-            -Quat::IDENTITY,
-            zero_quat,
-            zero_quat,
-            Quat::IDENTITY,
-            zero_quat,
-        ]),
-        (Property::Rotation, _) => TrackValues::Quats(vec![
-            Quat::IDENTITY,
-            Quat::from_rotation_x(0.4),
-            -Quat::IDENTITY,
-            Quat::IDENTITY,
-        ]),
+        (Property::Rotation, Interpolation::CubicSpline) => {
+            TrackValues::Quats(with_zero_tangents(rotations, zero_quat))
+        }
+        (Property::Rotation, _) => TrackValues::Quats(rotations.to_vec()),
         (_, Interpolation::CubicSpline) => TrackValues::Vec3s(vec![
             Vec3::ZERO,
             Vec3::ZERO,
@@ -325,6 +309,7 @@ fn duplicate_loop_endpoint_analysis_and_drop_are_lossless_and_idempotent() {
         Some(outcome)
     );
     assert_eq!(clip.duration_s, 0.5);
+    assert_eq!(clip.tracks.len(), before.tracks.len());
     for (after, original) in clip.tracks.iter().zip(&before.tracks) {
         assert_eq!(after.times, original.times[..2]);
         match (&after.values, &original.values) {
