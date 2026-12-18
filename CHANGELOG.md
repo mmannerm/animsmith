@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1](https://github.com/mmannerm/animsmith/compare/v0.14.0...v0.14.1) - 2026-12-18
+
+### Security
+
+- Require `serde_json` 1.0.157 or later for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
+- Raise the `rustix` minimum to 1.1.6 for [RUSTSEC-2026-0486](https://rustsec.org/advisories/RUSTSEC-2026-0486.html).
+- Update the documentation tests to `pulldown-cmark` 0.13.6 for [RUSTSEC-2026-0414](https://rustsec.org/advisories/RUSTSEC-2026-0414.html) and [RUSTSEC-2026-0433](https://rustsec.org/advisories/RUSTSEC-2026-0433.html).
+
+### Fixed
+
+- Keep release staging and Clippy checks working on Rust 1.100.
+- Restore locked dependency resolution for the separate Bevy 0.19.0 probe and update its dependencies. Regenerate previous readbacks with the new lockfile because the engine checks its identity.
+
 ## [0.14.0](https://github.com/mmannerm/animsmith/compare/v0.13.2...v0.14.0) - 2026-09-16
 
 ### Added
