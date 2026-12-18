@@ -2158,7 +2158,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
                 touched += 1;
                 if let Some((a, b)) = window {
-                    animsmith_core::transform::slice(c, a, b, fps);
+                    animsmith_core::transform::slice(c, a, b, fps)
+                        .map_err(|reason| format!("clip {:?}: {reason}", c.name))?;
                     messages.push_str(&render::render_transform_slice(c, a, b));
                 }
                 if let Some(hold) = hold_extend {

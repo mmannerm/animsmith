@@ -58,7 +58,7 @@ declared `duration_s` (and `fps` for the frame grid) turns it into a finding.
    [animations with non-whole end frames do not import
    correctly](https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-sequences-in-unreal-engine).
 4. **When the input is deliberately being edited.** `animsmith transform
-   --slice` cuts a window on the frame grid and retimes it to start at zero,
+   --slice` cuts a window in seconds and retimes it to start at zero,
    and `--hold-extend` appends a linear hold of the final pose for charge and
    block poses. See [editing a clip](../../examples/README.md#3-editing-a-clip).
 
@@ -111,7 +111,7 @@ fps = 32.0
 When the wrong length is the *input* problem — a capture with garbage
 at the head, a one-shot that should hold its final pose — the
 `transform` command does the mechanical edit:
-`--slice` cuts a window on the frame grid and retimes it to start at
+`--slice` cuts a window in seconds and retimes it to start at
 zero, and `--hold-extend` appends a linear hold of the final pose
 (charge and block poses). See [editing a
 clip](../../examples/README.md#3-editing-a-clip).

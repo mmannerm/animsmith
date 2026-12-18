@@ -227,7 +227,9 @@ final pose, re-anchor a gait cycle, remove an eligible duplicate loop
 endpoint, or prune provably constant multi-key tracks. Geometry passes through
 unchanged.
 
-Slice a sub-window (retimed to start at 0):
+Slice a window in seconds and retime it to start at 0. If two retained
+keys would share a timestamp after rounding, the command leaves the output
+untouched. Try a different start time.
 
 ```console
 $ animsmith transform examples/assets/clip.glb -o sliced.glb --slice 0.5:1.0

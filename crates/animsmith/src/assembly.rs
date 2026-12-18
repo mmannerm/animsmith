@@ -3189,7 +3189,8 @@ fn apply_window(clip: &mut Clip, recipe: &AssemblyClipRecipe, fps: f64) -> Resul
                 recipe.name, clip.duration_s
             ));
         }
-        animsmith_core::transform::slice(clip, start, end, fps);
+        animsmith_core::transform::slice(clip, start, end, fps)
+            .map_err(|reason| format!("clip {:?}: {reason}", clip.name))?;
     }
     Ok(())
 }

@@ -4769,6 +4769,30 @@ root_position_xz = "extract"
 }
 
 #[test]
+fn transform_slice_refuses_rounded_key_collision_without_publishing() {
+    let dir = unique_temp_dir("slice-collision");
+    let input = dir.path().join("input.glb");
+    let output = dir.path().join("output.glb");
+    let mut doc = sway_doc(false);
+    doc.clips[0].duration_s = 2.0;
+    doc.clips[0].tracks[0].times = vec![0.0, 0.3, 1.5, 1.5_f32.next_up(), 2.0];
+    animsmith_gltf::write::write(&doc, &input).unwrap();
+    std::fs::write(&output, b"existing output").unwrap();
+
+    let result = animsmith()
+        .arg("transform")
+        .arg(input)
+        .args(["--slice", "0.3:2", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2), "{}", stderr(&result));
+    assert!(result.stdout.is_empty());
+    assert!(stderr(&result).contains("clip \"sway\": cannot slice track 0: key times collide"));
+    assert_eq!(std::fs::read(output).unwrap(), b"existing output");
+}
+
+#[test]
 fn transform_summary_reports_a_loaded_clip_omitted_from_the_artifact() {
     let dir = unique_temp_dir("transform-empty-animation");
     let input = dir.path().join("empty-animation.gltf");

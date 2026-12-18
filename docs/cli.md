@@ -340,6 +340,17 @@ the immutable result and exit 1. Invalid config/declaration, input loading,
 or output errors emit no result and exit 2. Collection transition-family
 reload/evaluation is a separate command boundary.
 
+`transform --slice START:END` keeps keys in an inclusive window in seconds
+and subtracts `START` from their times. A half-frame margin at `--fps` lets
+keys just outside the window snap to its boundaries. Of keys at or before
+the start, the last wins. Of keys at or after the end, the first wins.
+Values and cubic tangents are copied unchanged.
+
+If the endpoints become indistinguishable at `f32` precision or two retained
+keys round to the same time, the command exits 2 before writing output.
+Try moving the cut or adjusting the source key spacing. Changing `--fps`
+only changes the margin for this operation.
+
 `transform --gait-anchor` is an explicit declaration that each selected clip
 is an in-place cyclic gait. Before rewriting, it samples the configured Root
 role (or Hips fallback) and refuses the whole command if trajectory evidence is

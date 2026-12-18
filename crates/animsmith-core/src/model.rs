@@ -478,6 +478,25 @@ impl Track {
         self.times.len()
     }
 
+    /// Validate the timeline and its storage layout without inspecting
+    /// the payload. Slicing can then copy complete keys verbatim.
+    pub(crate) fn validated_key_stride(&self) -> Result<usize, TrackShapeViolation> {
+        if self.times.iter().any(|time| !time.is_finite()) {
+            return Err(TrackShapeViolation::NonFiniteTime);
+        }
+        if !self.times.is_sorted_by(|a, b| a < b) {
+            return Err(TrackShapeViolation::TimesNotStrictlyIncreasing);
+        }
+        let stride = match self.interpolation {
+            Interpolation::CubicSpline => 3,
+            Interpolation::Linear | Interpolation::Step => 1,
+        };
+        if self.key_count().checked_mul(stride) != Some(self.values.len()) {
+            return Err(TrackShapeViolation::ValueCountMismatch);
+        }
+        Ok(stride)
+    }
+
     /// Index into `values` of keyframe `k`'s value element (skips
     /// tangents for cubic tracks).
     pub fn value_index(&self, k: usize) -> usize {
@@ -1576,33 +1595,23 @@ pub(crate) fn validate_track_shape(
 ) -> Result<(), DocumentShapeError> {
     let violation = if track.times.is_empty() {
         Some(TrackShapeViolation::EmptyTimes)
-    } else if track.times.iter().any(|time| !time.is_finite()) {
-        Some(TrackShapeViolation::NonFiniteTime)
-    } else if track.times.windows(2).any(|times| times[0] >= times[1]) {
-        Some(TrackShapeViolation::TimesNotStrictlyIncreasing)
+    } else if let Err(violation) = track.validated_key_stride() {
+        Some(violation)
+    } else if !matches!(
+        (&track.values, track.property),
+        (
+            TrackValues::Vec3s(_),
+            Property::Translation | Property::Scale
+        ) | (TrackValues::Quats(_), Property::Rotation)
+    ) {
+        Some(TrackShapeViolation::ValueTypeMismatchesProperty)
+    } else if match &track.values {
+        TrackValues::Vec3s(values) => values.iter().any(|value| !value.is_finite()),
+        TrackValues::Quats(values) => values.iter().any(|value| !value.is_finite()),
+    } {
+        Some(TrackShapeViolation::NonFiniteValue)
     } else {
-        let expected_values = match track.interpolation {
-            Interpolation::CubicSpline => track.times.len().checked_mul(3),
-            Interpolation::Linear | Interpolation::Step => Some(track.times.len()),
-        };
-        if expected_values != Some(track.values.len()) {
-            Some(TrackShapeViolation::ValueCountMismatch)
-        } else if !matches!(
-            (&track.values, track.property),
-            (
-                TrackValues::Vec3s(_),
-                Property::Translation | Property::Scale
-            ) | (TrackValues::Quats(_), Property::Rotation)
-        ) {
-            Some(TrackShapeViolation::ValueTypeMismatchesProperty)
-        } else if match &track.values {
-            TrackValues::Vec3s(values) => values.iter().any(|value| !value.is_finite()),
-            TrackValues::Quats(values) => values.iter().any(|value| !value.is_finite()),
-        } {
-            Some(TrackShapeViolation::NonFiniteValue)
-        } else {
-            None
-        }
+        None
     };
     violation.map_or(Ok(()), |violation| {
         Err(DocumentShapeError::TrackShape {
