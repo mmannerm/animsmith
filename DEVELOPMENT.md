@@ -99,15 +99,31 @@ $ cargo kani setup
 $ cargo kani -p animsmith-core --lib --harness slice_preserves_strict_order
 ```
 
-The harness checks zero through five retained keys with strictly increasing
-finite `f32` times, any finite `f32` start and any finite nonnegative `f32`
-duration. All retimed keys must lie within the window. The helper must accept
-exactly when every adjacent output pair is strictly increasing. Coverage
-checks exercise both five distinct keys and an interior collision.
+Kani checks any adjacent pair of finite, strictly increasing `f32` source
+times with any finite `f32` start and finite nonnegative `f32` duration.
+It checks the clamped offsets and proves that the outputs stay in bounds
+and cannot reverse order. Rounding or clamping can make the outputs equal.
+The helper accepts the pair exactly when the first output is strictly
+less than the second. Coverage checks exercise both a strict extension
+and an interior collision.
 
-This bounded check is separate from `just gates`. The Rust tests exercise
-window selection, copying values and tangents, longer tracks, and what
-happens to the clip and output file on failure.
+The ordering argument extends to any finite number of retained keys.
+
+1. With zero or one key there are no adjacent pairs to check.
+2. Suppose a strictly increasing prefix ends at retimed time `a`. Every
+   time in that prefix is at most `a`. If the next pair passes, `a < b`,
+   so every time in the prefix is less than `b`. Appending `b` preserves
+   strict order.
+
+Kani checks the pair and the induction step with an arbitrary member of
+the prefix. Applying that step to the whole track relies on reading the
+Rust code. `retime_slice` transforms each key independently with the same
+start and duration, and `is_sorted_by` requires every adjacent pair to
+pass. Kani does not verify the loop for arbitrary lengths.
+
+The Rust tests cover longer tracks, window selection, copying values and
+tangents, and failure before editing or publishing. The Kani command runs
+separately from `just gates`.
 
 ## no-default-features
 

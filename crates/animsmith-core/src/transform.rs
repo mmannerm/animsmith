@@ -1036,24 +1036,34 @@ fn retime_slice(times: &mut [f32], start: f32, duration: f32) -> bool {
 
 #[cfg(kani)]
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(3)]
 fn slice_preserves_strict_order() {
-    let mut times: [f32; 5] = kani::any();
-    let n: usize = kani::any();
-    kani::assume(n <= times.len());
-    let times = &mut times[..n];
-    kani::assume(times.iter().all(|t| t.is_finite()));
-    kani::assume(times.windows(2).all(|p| p[0] < p[1]));
-    let (start, duration): (f32, f32) = kani::any();
+    let (x, y, start, duration): (f32, f32, f32, f32) = kani::any();
+    kani::assume(x.is_finite() && y.is_finite() && x < y);
     kani::assume(start.is_finite() && duration.is_finite() && duration >= 0.0);
-    let accepted = retime_slice(times, start, duration);
-    kani::cover!(accepted && n == 5, "five distinct keys");
+
+    let mut pair = [x, y];
+    let accepted = retime_slice(&mut pair, start, duration);
+    let [a, b] = pair;
+    let expected = |t: f32| (t - start).max(0.0).min(duration);
+    assert_eq!(a, expected(x));
+    assert_eq!(b, expected(y));
+    assert!(0.0 <= a && a <= b && b <= duration);
+    assert_eq!(accepted, a < b);
+
+    // Every key in a strictly increasing prefix ending at a is at most a.
+    let earlier: f32 = kani::any();
+    if accepted && earlier <= a {
+        assert!(earlier < b);
+    }
     kani::cover!(
-        !accepted && n == 2 && times[0] > 0.0 && times[1] < duration,
+        accepted && 0.0 <= earlier && earlier < a,
+        "strict extension"
+    );
+    kani::cover!(
+        !accepted && 0.0 < a && a == b && b < duration,
         "interior collision"
     );
-    assert!(times.iter().all(|&t| 0.0 <= t && t <= duration));
-    assert_eq!(accepted, times.windows(2).all(|p| p[0] < p[1]));
 }
 
 /// Append one key per track duplicating its final value `hold_s`
