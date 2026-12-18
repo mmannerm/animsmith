@@ -68,8 +68,7 @@ pub(crate) fn analyze(track: &Track) -> Option<Vec3Trajectory> {
 
     match track.interpolation {
         Interpolation::Step | Interpolation::Linear => {
-            for index in 1..key_count {
-                let time = track.times[index];
+            for (index, &time) in track.times.iter().enumerate().skip(1) {
                 accumulator.add(key(index)?, time)?;
             }
         }
