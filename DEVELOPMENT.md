@@ -157,9 +157,10 @@ edits, error handling and the pose inside a cubic hold.
 $ cargo kani -p animsmith-core --lib --harness hold_advances_or_refuses
 ```
 
-For arbitrary `f32` final times and `f64` durations, Kani checks the
-production `hold_end` helper. Success requires two finite, strictly
-ordered times and a finite positive duration. Kani compares the
+Kani checks the production `hold_end` helper for any finite `f32` final
+time and arbitrary `f64` duration. The caller checks the entire timeline
+before this addition. Success requires a finite positive duration and a
+finite, strictly later time. Kani compares the
 result with the previous timestamp calculation, `last + (seconds as f32)`.
 Every valid result must survive bit-for-bit. Refusal requires a nonfinite
 or non-advancing result. This preserves existing exact frame endpoints

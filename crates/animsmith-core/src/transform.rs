@@ -1047,23 +1047,25 @@ fn hold_end(last: f32, hold_s: f64) -> Option<f32> {
 #[kani::proof]
 fn hold_advances_or_refuses() {
     let (last, seconds): (f32, f64) = kani::any();
+    // validate_key_layout rejects nonfinite times before hold_end runs.
+    kani::assume(last.is_finite());
     // Every previously valid timestamp must survive bit-for-bit.
     let original = last + seconds as f32;
     match hold_end(last, seconds) {
         Some(end) => {
             assert!(seconds.is_finite() && seconds > 0.0);
-            assert!(last.is_finite() && end.is_finite() && end > last);
+            assert!(end.is_finite() && end > last);
             assert_eq!(end.to_bits(), original.to_bits());
             kani::cover!(last > 0.0, "strict extension");
         }
         None => {
             assert!(!original.is_finite() || original <= last);
             kani::cover!(
-                seconds > 0.0 && original == last,
+                seconds as f32 > 0.0 && original == last,
                 "positive hold lost to rounding"
             );
             kani::cover!(
-                seconds.is_finite() && original == f32::INFINITY,
+                (seconds as f32).is_finite() && original == f32::INFINITY,
                 "time overflow"
             );
         }
