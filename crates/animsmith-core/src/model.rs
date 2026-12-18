@@ -451,12 +451,9 @@ impl Interpolation {
         keys.start * stride..keys.end * stride
     }
 
-    /// Assembly also accepts hand-built tracks with short value buffers.
-    fn trimmed_lengths(self, keys: usize, values: usize, remove: usize) -> (usize, usize) {
-        (
-            keys - remove,
-            values.saturating_sub(remove * self.key_stride()),
-        )
+    fn trimmed_lengths(self, keys: usize, remove: usize) -> (usize, usize) {
+        let kept = keys - remove;
+        (kept, self.stored_range(0..kept).end)
     }
 }
 
@@ -478,7 +475,7 @@ fn edits_keep_whole_keys() {
     assert_eq!(range.len(), (end - start) * width);
 
     // Trimming the same suffix must stop at exactly the slice's end.
-    let kept = mode.trimmed_lengths(n, stored, n - end);
+    let kept = mode.trimmed_lengths(n, n - end);
     assert_eq!(kept, (end, range.end));
 
     // Any retained key must still address its original value after rebasing.
@@ -495,7 +492,7 @@ fn edits_keep_whole_keys() {
         "interior cubic key"
     );
     kani::cover!(
-        width == 3 && n == usize::MAX / 3 && key < end && end == n,
+        width == 3 && n == usize::MAX / 3 && end == n && start <= key && key == end - 1,
         "full-width cubic endpoint"
     );
 }
@@ -570,9 +567,7 @@ impl Track {
 
     /// Drop complete trailing keys. The caller establishes count <= key_count().
     pub(crate) fn remove_suffix(&mut self, count: usize) {
-        let (keys, keep) =
-            self.interpolation
-                .trimmed_lengths(self.key_count(), self.values.len(), count);
+        let (keys, keep) = self.interpolation.trimmed_lengths(self.key_count(), count);
         self.times.truncate(keys);
         match &mut self.values {
             TrackValues::Vec3s(v) => v.truncate(keep),

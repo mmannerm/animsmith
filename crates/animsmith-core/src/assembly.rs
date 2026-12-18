@@ -681,6 +681,8 @@ pub fn normalize_quaternion_hemispheres(clip: &mut Clip) -> usize {
 /// This is useful for converting a duplicate-endpoint loop to an open loop.
 /// Empty tracks are removed.  If every track becomes empty, the duration is
 /// zero.  Cubic-spline tangent/value/tangent triplets are removed together.
+/// Values are truncated at the retained key boundary. On a hand-built
+/// track with a short buffer, this preserves all available prefix elements.
 /// Returns the number of keys removed.
 pub fn remove_final_keys(clip: &mut Clip) -> usize {
     let mut removed = 0;
