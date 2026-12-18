@@ -179,10 +179,10 @@ each new key from its index using the same division and rounding as gait.
 
 - `hold_span_covers_every_frame` checks the production range against
   wider integer arithmetic for arbitrary track lengths, frame requests,
-  per-track limits and prior budget use. Given a nonempty prefix ending
+  growth limits and prior budget use. Given a nonempty prefix ending
   at `k`, every requested position `j` in `1..=N` maps to `k + j`.
   The range has exactly `N` entries. Requests that overflow or exceed
-  either budget fail.
+  any of the limits fail.
 - `accepted_times_are_strict_and_unchanged` checks arbitrary `f32` pairs.
   Each accepted time is finite, later than its finite predecessor and
   bit-identical to the candidate. The input is already strictly ordered.

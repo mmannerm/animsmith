@@ -120,15 +120,19 @@ apply:
   zero qualifies. Zero requested frames leave the clip unchanged.
   Sparse, offset and other off-grid tracks keep one
   [seconds-based endpoint](cli.md) after `N / fps` seconds. Assembly
-  never snaps authored times. A mixed clip can still fail gait checks.
+  never snaps authored times. Even a frame window can leave off-grid
+  times after subtracting a nonzero start at `f32` precision.
+  A mixed clip can still fail gait checks.
+  For example, a sparse track's seconds-based endpoint can extend the
+  clip one `f32` step past the final frame of a dense track.
 
   Holds require finite, strictly increasing times and a complete value or
   cubic triplet per key. Assembly refuses before publication if any new
   time overflows or fails to advance at `f32` precision. Each expanded grid
   may contain up to 1,000,000 keys. The recipe may add up to 1,000,000
   grid keys across all tracks and clips. With constant-track pruning,
-  each expanded grid length times the skeleton's bone count must also
-  fit 1,000,000 samples.
+  the requested frame count times the skeleton's bone count must also
+  fit 1,000,000 additional pose samples per expanded clip.
 - `gait_anchor = true`: explicitly declare an in-place cyclic gait and run the
   measured gait-anchor transform using the selected `animsmith.toml` rig
   configuration. Assembly refuses before publication when the Root role (or

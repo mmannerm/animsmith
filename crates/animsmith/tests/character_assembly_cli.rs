@@ -858,7 +858,7 @@ fn assembly_holds_each_frame_before_gait_alignment() {
 
     // The inclusive window ends on frame 11. Dropping the closing key
     // leaves frame 10, where adding a rounded frame duration misses frame 11.
-    let assemble = |frames: u32| {
+    let assemble = |frames: u32, prune: bool| {
         std::fs::write(
             root.join("recipe.toml"),
             format!(
@@ -868,6 +868,7 @@ schema = "urn:animsmith:schema:character-assembly-recipe:3"
 input_root = "inputs"
 base_input = "walk.glb"
 fps = {fps}
+prune_constant_tracks = {prune}
 [[clips]]
 name = "held"
 input = "walk.glb"
@@ -885,7 +886,7 @@ gait_anchor = true
     let glb = root.join("character.glb");
     let evidence = root.join("character.assembly.json");
     for frames in [1, 3] {
-        let result = assemble(frames);
+        let result = assemble(frames, false);
         assert!(
             result.status.success(),
             "{}",
@@ -908,9 +909,17 @@ gait_anchor = true
         std::fs::read(&glb).unwrap(),
         std::fs::read(&evidence).unwrap(),
     );
-    let result = assemble(u32::MAX);
-    assert_eq!(result.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&result.stderr).contains("budget"));
+    // 400,000 fits both two-track limits but would sample over a million
+    // additional poses on the three-bone skeleton during pruning.
+    for (frames, prune) in [(u32::MAX, false), (400_000, true)] {
+        let result = assemble(frames, prune);
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("cannot hold track 0") && error.contains("budget"),
+            "{error}"
+        );
+    }
     assert_eq!(
         (
             std::fs::read(glb).unwrap(),

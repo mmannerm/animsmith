@@ -1099,8 +1099,8 @@ pub struct FrameHolds {
 }
 
 impl FrameHolds {
-    /// Also bound each expanded grid by the number of poses it will require
-    /// when sampling the clip on a skeleton, for example during pruning.
+    /// Bound the extra poses required when the clip will be sampled on a
+    /// skeleton, for example during pruning. Existing keys cost no new poses.
     pub fn for_pose_sampling(bones: usize) -> Self {
         Self {
             generated: 0,
@@ -1127,16 +1127,18 @@ impl FrameHolds {
             return Err("cannot hold: expected a positive finite frame rate".into());
         }
         let grid = FrameGrid { fps };
-        let track_limit = GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES / self.sampled_bones.max(1);
+        let growth_limit = frame_grid::MAX_SAMPLES / self.sampled_bones.max(1);
         let mut generated = self.generated;
         apply_hold(clip, |track, mut last, times| {
             if !grid.is_prefix(&track.times) {
                 return append_endpoint(times, last, f64::from(frames) / fps);
             }
-            let span = hold_span(track.key_count(), frames, generated, track_limit)
+            let span = hold_span(track.key_count(), frames, generated, growth_limit)
                 .ok_or_else(|| format!(
-                    "{frames} held frames exceed the grid sample budget ({} keys, limit {track_limit} per track, {generated} of {GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES} new keys used)",
-                    track.key_count()
+                    "grid sample budget exceeded by a hold of {frames} frames ({} existing keys, \
+                     {growth_limit} new frames allowed per track, {generated} new keys used, \
+                     {} maximum grid length and total new keys)",
+                    track.key_count(), frame_grid::MAX_SAMPLES
                 ))?;
             generated += span.len();
             for index in span {
@@ -1246,7 +1248,7 @@ pub const GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG: f64 = 1.0;
 ///
 /// `declared frames × skeleton bones`, `declared frames × tracks`, and
 /// `maximum authored keys × skeleton bones` are checked independently.
-pub const GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES: usize = 1_000_000;
+pub const GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES: usize = frame_grid::MAX_SAMPLES;
 
 /// Binary32 comparison room for authored f32 endpoint evidence after stable
 /// binary64 measurement.
@@ -1748,6 +1750,7 @@ fn verify_trajectory_frame_grid(
     }
 
     let sampling_times: Vec<f32> = (0..expected_keys).map(|key| grid.time(key)).collect();
+    let duration = clip.duration_s as f32;
     for (track_index, track) in clip.tracks.iter().enumerate() {
         if is_rotation_invariant_track(track) {
             continue;
@@ -1765,12 +1768,13 @@ fn verify_trajectory_frame_grid(
         }
         for (key, &time) in track.times.iter().enumerate() {
             let expected = sampling_times[key];
-            if time != expected || (key + 1 == expected_keys && time != clip.duration_s as f32) {
+            if time != expected || (key + 1 == expected_keys && time != duration) {
                 return Err(format!(
                     "cannot gait-anchor clip {:?} under the in-place policy: selected {role} \
                      bone {:?} (index {bone}) has duplicate/non-frame-aligned whole-frame \
                      trajectory evidence in track {track_index}, key {key}: authored time \
-                     {time:.9} s, required frame time {expected:.9} s at {fps} fps; \
+                     {time:?} s, required frame time {expected:?} s at {fps} fps, \
+                     clip duration {duration:?} s; \
                      {GAIT_TRAJECTORY_ALTERNATIVES}",
                     clip.name, bone_name
                 ));

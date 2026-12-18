@@ -159,6 +159,8 @@ fn seconds_hold_preserves_a_previously_exact_endpoint() {
 fn frame_holds_supply_the_complete_grid_to_gait() {
     let fps = 30_000.0 / 1_001.0;
     let mut holds = FrameHolds::default();
+    let rounded_sum = (10.0 / fps) as f32 + (1.0 / fps) as f32;
+    assert_eq!(rounded_sum.next_up(), (11.0 / fps) as f32);
     for last in 9..=12 {
         for frames in [1, 3] {
             let (skel, mut clip) = open_walk_at_fps(fps);
@@ -1395,20 +1397,37 @@ fn gait_anchor_requires_a_dense_grid_for_unrelated_motion_and_exact_duration() {
     );
     assert_eq!(format!("{sparse:?}"), before);
 
-    let (skel, mut off_frame) = open_walk();
+    // An exempt sparse constant still gets a seconds endpoint. At frame 9
+    // it outlasts the two dense tracks by one step and sets the duration.
+    let fps = 30_000.0 / 1_001.0;
+    let (skel, mut off_frame) = open_walk_at_fps(fps);
     let off_frame_roles = roles(&skel);
-    let duration = off_frame.duration_s as f32;
-    off_frame.duration_s = f64::from(f32::from_bits(duration.to_bits() + 1));
+    slice(&mut off_frame, 0.0, 9.0 / fps, fps).unwrap();
+    off_frame.tracks.push(Track {
+        values: TrackValues::Vec3s(vec![Vec3::Y; 2]),
+        ..keyed_translation(0, vec![0.0, (9.0 / fps) as f32])
+    });
+    FrameHolds::default()
+        .extend(&mut off_frame, 1, fps)
+        .unwrap();
+    let endpoint = (10.0 / fps) as f32;
+    assert_eq!(off_frame.tracks[0].end_time(), endpoint);
+    assert_eq!(off_frame.duration_s, f64::from(endpoint.next_up()));
     let error = align_gait_anchor(
         &skel,
         &mut off_frame,
         &off_frame_roles,
-        FPS,
+        fps,
         GaitTrajectoryPolicy::InPlace,
     )
     .unwrap_err();
-    assert!(error.contains("key 31"), "got: {error}");
+    assert!(error.contains("key 10"), "got: {error}");
     assert!(error.contains("required frame time"), "got: {error}");
+    let actual = off_frame.duration_s as f32;
+    assert!(
+        error.contains(&format!("clip duration {actual:?} s")),
+        "got: {error}"
+    );
 }
 
 #[test]
@@ -1657,7 +1676,10 @@ fn hold_extend_handles_cubic_tracks() {
     };
 
     let mut frames = clip.clone();
-    FrameHolds::default().extend(&mut frames, 3, 1.0).unwrap();
+    let mut holds = FrameHolds::default();
+    holds.extend(&mut frames, 0, 1.0).unwrap();
+    assert_eq!(format!("{frames:?}"), format!("{clip:?}"));
+    holds.extend(&mut frames, 3, 1.0).unwrap();
     hold_extend(&mut clip, 0.5).unwrap();
 
     for (held, expected) in [
@@ -1704,16 +1726,16 @@ fn frame_holds_classify_each_entire_timeline_and_leave_others_in_seconds() {
     let time = |i: u32| (f64::from(i) / fps) as f32;
     let mut clip = Clip {
         name: "mixed".into(),
-        duration_s: f64::from(time(10)),
+        duration_s: f64::from(time(7)),
         tracks: vec![
             Track {
                 interpolation: Interpolation::Step,
-                ..keyed_translation(0, (0..=10).map(time).collect())
+                ..keyed_translation(0, (0..=7).map(time).collect())
             },
             keyed_translation(1, vec![0.0]),
-            keyed_translation(2, vec![0.0, time(10)]),
-            keyed_translation(3, (1..=10).map(time).collect()),
-            keyed_translation(4, (0..=10).map(time).collect()),
+            keyed_translation(2, vec![0.0, time(7)]),
+            keyed_translation(3, (1..=7).map(time).collect()),
+            keyed_translation(4, (0..=7).map(time).collect()),
             keyed_translation(5, vec![]),
         ],
     };
@@ -1722,10 +1744,14 @@ fn frame_holds_classify_each_entire_timeline_and_leave_others_in_seconds() {
     hold_extend(&mut seconds, 3.0 / fps).unwrap();
     FrameHolds::default().extend(&mut clip, 3, fps).unwrap();
 
-    assert_eq!(clip.tracks[0].times, (0..=13).map(time).collect::<Vec<_>>());
-    assert_eq!(&vec3_values(&clip.tracks[0])[10..], &[Vec3::X * 10.0; 4]);
+    assert_eq!(clip.tracks[0].times, (0..=10).map(time).collect::<Vec<_>>());
+    assert_eq!(&vec3_values(&clip.tracks[0])[7..], &[Vec3::X * 7.0; 4]);
     assert_eq!(clip.tracks[1].times, (0..=3).map(time).collect::<Vec<_>>());
-    assert_eq!(seconds.tracks[0].times.len(), 12);
+    assert_eq!(seconds.tracks[0].times.len(), 9);
+    // From frame 7 the seconds endpoint is one step beyond frame 10.
+    // It still sets the clip duration. Do not snap any sparse tracks to fit.
+    assert_eq!(seconds.tracks[0].end_time(), time(10).next_up());
+    assert_eq!(clip.duration_s, f64::from(time(10).next_up()));
     for (track, reference) in clip.tracks[2..].iter().zip(&seconds.tracks[2..]) {
         assert_eq!(track.times, reference.times);
         assert_eq!(vec3_values(track), vec3_values(reference));
@@ -1741,8 +1767,6 @@ fn frame_holds_refuse_unrepresentable_steps_and_excess_work_atomically() {
         tracks: vec![keyed_translation(0, vec![0.0])],
     };
     let before = format!("{clip:?}");
-    holds.extend(&mut clip, 0, FPS).unwrap();
-    assert_eq!(format!("{clip:?}"), before);
     // At 1 / f32::MAX the first key fits, but the second overflows.
     for fps in [
         0.0,
@@ -1755,17 +1779,17 @@ fn frame_holds_refuse_unrepresentable_steps_and_excess_work_atomically() {
         holds.extend(&mut clip, 2, fps).unwrap_err();
         assert_eq!(format!("{clip:?}"), before);
     }
-    // Expanding to four samples on this skeleton would exceed the pose budget.
+    // Three new frames fit even though the track already has a key.
     let mut pruning = FrameHolds::for_pose_sampling(GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES / 3);
     assert!(
         pruning
-            .extend(&mut clip, 3, FPS)
+            .extend(&mut clip, 4, FPS)
             .unwrap_err()
             .contains("budget")
     );
     assert_eq!(format!("{clip:?}"), before);
     let mut other = clip.clone();
-    pruning.extend(&mut other, 2, FPS).unwrap();
+    pruning.extend(&mut other, 3, FPS).unwrap();
     holds.extend(&mut other, 2, FPS).unwrap();
     // This track alone would fit. The previous clip spent two keys.
     let frames = GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES as u32 - 1;
@@ -1777,6 +1801,10 @@ fn frame_holds_refuse_unrepresentable_steps_and_excess_work_atomically() {
     let error = holds.extend(&mut clip, 3, 1_000.0).unwrap_err();
     assert!(error.contains("track 1"), "{error}");
     assert_eq!(format!("{clip:?}"), before);
+    // Only the two successful additions count. All remaining keys still fit.
+    clip.tracks.truncate(1);
+    holds.extend(&mut clip, frames - 1, FPS).unwrap();
+    assert_eq!(clip.tracks[0].key_count(), frames as usize);
 }
 
 #[test]

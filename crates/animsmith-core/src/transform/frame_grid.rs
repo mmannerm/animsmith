@@ -1,7 +1,8 @@
 //! Exact zero-based frame times shared by assembly holds and gait.
 
-use super::GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES as MAX_SAMPLES;
 use std::ops::Range;
+
+pub(super) const MAX_SAMPLES: usize = 1_000_000;
 
 #[derive(Clone, Copy)]
 pub(super) struct FrameGrid {
@@ -47,11 +48,14 @@ pub(super) fn hold_span(
     len: usize,
     frames: u32,
     generated: usize,
-    track_limit: usize,
+    growth_limit: usize,
 ) -> Option<Range<usize>> {
     let count = frames as usize;
     let end = len.checked_add(count)?;
-    (len != 0 && end <= track_limit && generated.checked_add(count)? <= MAX_SAMPLES)
+    (len != 0
+        && end <= MAX_SAMPLES
+        && count <= growth_limit
+        && generated.checked_add(count)? <= MAX_SAMPLES)
         .then_some(len..end)
 }
 
@@ -65,7 +69,8 @@ fn hold_span_covers_every_frame() {
     let (len, frames, generated, limit, j): (usize, u32, usize, usize, u32) = kani::any();
     let count = u128::from(frames);
     let fits = len != 0
-        && len as u128 + count <= limit as u128
+        && count <= limit as u128
+        && len as u128 + count <= MAX_SAMPLES as u128
         && generated as u128 + count <= MAX_SAMPLES as u128;
     let Some(span) = hold_span(len, frames, generated, limit) else {
         assert!(!fits);
@@ -81,6 +86,10 @@ fn hold_span_covers_every_frame() {
         assert!(span.contains(&target));
         assert_eq!(span.start + (j - 1) as usize, target);
     }
+    kani::cover!(
+        len == 4000 && frames == 1 && limit == 4000,
+        "long existing grid"
+    );
     kani::cover!(len == 11 && frames == 3 && j == 2, "interior held frame");
     kani::cover!(
         generated + span.len() == MAX_SAMPLES && frames > 0,
