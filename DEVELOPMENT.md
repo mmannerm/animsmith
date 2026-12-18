@@ -125,6 +125,31 @@ The Rust tests cover longer tracks, window selection, copying values and
 tangents, and failure before editing or publishing. The Kani command runs
 separately from `just gates`.
 
+## Optional Kani check for whole-key edits
+
+After the Kani setup above, run
+
+```console
+$ cargo kani -p animsmith-core --lib --harness edits_keep_whole_keys
+```
+
+A slice must keep each time paired with its authored value and both cubic
+tangents. Trimming a suffix must leave the same prefix as slicing from key
+zero. Kani checks the Rust layout methods used by these operations for
+arbitrary `usize` key counts on the target, assuming an ordered subrange
+and a representable, correctly sized value buffer.
+
+For an interval `start..end`, the stored range starts at `start * width`
+and contains `(end - start) * width` elements. Width is one for linear and
+step keys and three for cubic keys. For any retained key, its new value index
+relative to the copied range addresses the original value, including the
+middle slot of a cubic triplet. Removing all keys from `end` onward leaves
+exactly `end` times and the prefix ending at that same storage boundary.
+
+The harness checks index and length calculations. It assumes the caller
+selects a valid interval. Rust tests exercise selection, actual buffer
+edits, error handling and the pose inside a cubic hold.
+
 ## no-default-features
 
 The default CLI build includes FBX support through `ufbx` and the HTML

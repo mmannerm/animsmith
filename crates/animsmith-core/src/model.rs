@@ -460,6 +460,46 @@ impl Interpolation {
     }
 }
 
+#[cfg(kani)]
+#[kani::proof]
+fn edits_keep_whole_keys() {
+    // Independent glTF layout: elements per key and offset of its value.
+    let (mode, width, offset) = match kani::any::<u8>() {
+        0 => (Interpolation::Linear, 1, 0),
+        1 => (Interpolation::Step, 1, 0),
+        _ => (Interpolation::CubicSpline, 3, 1),
+    };
+    let (n, start, end): (usize, usize, usize) = kani::any();
+    kani::assume(start <= end && end <= n && n <= usize::MAX / width);
+    let stored = n * width;
+    let range = mode.stored_range(start..end);
+    assert!(range.start <= range.end && range.end <= stored);
+    assert_eq!(range.start, start * width);
+    assert_eq!(range.len(), (end - start) * width);
+
+    // Trimming the same suffix must stop at exactly the slice's end.
+    let kept = mode.trimmed_lengths(n, stored, n - end);
+    assert_eq!(kept, (end, range.end));
+
+    // Any retained key must still address its original value after rebasing.
+    let key: usize = kani::any();
+    if (start..end).contains(&key) {
+        let source = mode.value_index(key);
+        assert_eq!(source, key * width + offset);
+        assert!(range.contains(&source));
+        assert_eq!(range.start + mode.value_index(key - start), source);
+    }
+    kani::cover!(start == end && n == 0, "empty track");
+    kani::cover!(
+        width == 3 && 0 < start && start < key && key < end && end < n,
+        "interior cubic key"
+    );
+    kani::cover!(
+        width == 3 && n == usize::MAX / 3 && key < end && end == n,
+        "full-width cubic endpoint"
+    );
+}
+
 /// Storage for a track's key values.
 #[derive(Debug, Clone)]
 pub enum TrackValues {
