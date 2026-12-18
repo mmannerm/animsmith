@@ -851,17 +851,13 @@ fn the_staging_tool_takes_one_argument_and_refuses_every_other_invocation() {
 
 /// Build the `stage_release_docs` example and answer where it landed.
 ///
-/// Cargo puts an example beside the test binary's own profile directory —
-/// `<target>/<profile>/examples/<example>` next to
-/// `<target>/<profile>/deps/<test>` — so this test's path names the target
-/// directory and the profile to build into, and the binary it finds there
-/// is the one the documented `cargo run` would have used.
+/// Cargo publishes the CLI in the profile directory and examples in its
+/// `examples` subdirectory. The test executable itself may live in a
+/// private build directory whose layout varies between Cargo versions.
 fn staging_example() -> PathBuf {
-    let test = std::env::current_exe().expect("the test binary's path");
-    let profile_dir = test
+    let profile_dir = Path::new(env!("CARGO_BIN_EXE_animsmith"))
         .parent()
-        .and_then(Path::parent)
-        .expect("the test does not sit in <target>/<profile>/deps");
+        .expect("the CLI has no profile directory");
     let profile = profile_dir
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
