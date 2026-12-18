@@ -1261,7 +1261,7 @@ fn gait_anchor_bounds_frame_by_track_sampling_work() {
     let (mut skel, mut clip) = open_walk();
     extend_skeleton_to(&mut skel, 10_500);
     let roles = roles(&skel);
-    for bone in 0..skel.bones.len() {
+    for (bone, skeletal_bone) in skel.bones.iter().enumerate() {
         for property in [Property::Rotation, Property::Scale] {
             let values = if property == Property::Rotation {
                 TrackValues::Quats(vec![Quat::IDENTITY])
@@ -1282,7 +1282,7 @@ fn gait_anchor_bounds_frame_by_track_sampling_work() {
                 property: Property::Translation,
                 interpolation: Interpolation::Linear,
                 times: vec![0.0],
-                values: TrackValues::Vec3s(vec![skel.bones[bone].rest.translation]),
+                values: TrackValues::Vec3s(vec![skeletal_bone.rest.translation]),
             });
         }
     }
