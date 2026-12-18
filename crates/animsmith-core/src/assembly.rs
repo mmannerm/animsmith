@@ -648,36 +648,21 @@ pub fn normalize_quaternion_hemispheres(clip: &mut Clip) -> usize {
         if track.property != Property::Rotation {
             continue;
         }
-        let key_count = track.key_count();
-        let interpolation = track.interpolation;
+        let mode = track.interpolation;
         let TrackValues::Quats(values) = &mut track.values else {
             continue;
         };
         let mut previous = None;
-        for key in 0..key_count {
-            let value_index = match interpolation {
-                Interpolation::CubicSpline => key * 3 + 1,
-                _ => key,
-            };
-            let Some(value) = values.get(value_index).copied() else {
-                break;
-            };
+        for key in values
+            .chunks_exact_mut(mode.key_stride())
+            .take(track.times.len())
+        {
+            let value = key[mode.value_index(0)];
             if !value.is_finite() {
                 continue;
             }
             if previous.is_some_and(|previous: Quat| previous.dot(value) < 0.0) {
-                let start = match interpolation {
-                    Interpolation::CubicSpline => key * 3,
-                    _ => key,
-                };
-                let count = match interpolation {
-                    Interpolation::CubicSpline => 3,
-                    _ => 1,
-                };
-                if start + count > values.len() {
-                    break;
-                }
-                for quaternion in &mut values[start..start + count] {
+                for quaternion in key {
                     *quaternion = -*quaternion;
                 }
                 previous = Some(-value);
@@ -696,21 +681,15 @@ pub fn normalize_quaternion_hemispheres(clip: &mut Clip) -> usize {
 /// This is useful for converting a duplicate-endpoint loop to an open loop.
 /// Empty tracks are removed.  If every track becomes empty, the duration is
 /// zero.  Cubic-spline tangent/value/tangent triplets are removed together.
+/// Values are truncated at the retained key boundary. On a hand-built
+/// track with a short buffer, this preserves all available prefix elements.
 /// Returns the number of keys removed.
 pub fn remove_final_keys(clip: &mut Clip) -> usize {
     let mut removed = 0;
     for track in &mut clip.tracks {
-        if track.times.pop().is_none() {
-            continue;
-        }
-        removed += 1;
-        let count = match track.interpolation {
-            Interpolation::CubicSpline => 3,
-            _ => 1,
-        };
-        match &mut track.values {
-            TrackValues::Vec3s(values) => values.truncate(values.len().saturating_sub(count)),
-            TrackValues::Quats(values) => values.truncate(values.len().saturating_sub(count)),
+        if !track.times.is_empty() {
+            track.remove_suffix(1);
+            removed += 1;
         }
     }
     clip.tracks.retain(|track| !track.times.is_empty());
