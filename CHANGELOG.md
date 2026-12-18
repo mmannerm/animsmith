@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1](https://github.com/mmannerm/animsmith/compare/v0.14.0...v0.14.1) - 2026-12-18
+
+### Fixed
+
+- *(ci)* keep release staging and Clippy checks working on Rust 1.100
+- *(deps)* patch pulldown-cmark wikilink event growth
+
 ## [0.14.0](https://github.com/mmannerm/animsmith/compare/v0.13.2...v0.14.0) - 2026-09-16
 
 ### Added
