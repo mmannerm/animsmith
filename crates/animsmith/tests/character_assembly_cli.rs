@@ -830,6 +830,97 @@ fn duplicate_inspected_mesh_instance_name_fails_closed_without_publication() {
 }
 
 #[test]
+fn assembly_holds_each_frame_before_gait_alignment() {
+    use animsmith_core::fixtures::{WALK_STRIDE, WalkBones, walk_doc};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let inputs = root.join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    let fps = 30_000.0 / 1_001.0;
+    let bones = WalkBones {
+        hips: "hips",
+        left_foot: "left",
+        right_foot: "right",
+    };
+    let mut doc = walk_doc(&bones, "walk", 1.0, WALK_STRIDE, f64::sin);
+    for track in &mut doc.clips[0].tracks {
+        for (i, time) in track.times.iter_mut().enumerate() {
+            *time = (i as f64 / fps) as f32;
+        }
+    }
+    doc.clips[0].duration_s = 32.0 / fps;
+    animsmith_gltf::write::write(&doc, &inputs.join("walk.glb")).unwrap();
+    std::fs::write(
+        root.join("animsmith.toml"),
+        "[rig.roles]\nhips='hips'\nleft_foot='left'\nright_foot='right'\n",
+    )
+    .unwrap();
+
+    // The inclusive window ends on frame 11. Dropping the closing key
+    // leaves frame 10, where adding a rounded frame duration misses frame 11.
+    let assemble = |frames: u32| {
+        std::fs::write(
+            root.join("recipe.toml"),
+            format!(
+                r#"
+schema_version = 3
+schema = "urn:animsmith:schema:character-assembly-recipe:3"
+input_root = "inputs"
+base_input = "walk.glb"
+fps = {fps}
+[[clips]]
+name = "held"
+input = "walk.glb"
+take = "walk"
+frame_window = [1, 12]
+drop_closing_endpoint = true
+hold_frames = {frames}
+gait_anchor = true
+"#
+            ),
+        )
+        .unwrap();
+        run(root)
+    };
+    let glb = root.join("character.glb");
+    let evidence = root.join("character.assembly.json");
+    for frames in [1, 3] {
+        let result = assemble(frames);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let output = animsmith_gltf::load(&glb).unwrap();
+        let expected: Vec<_> = (0..=10 + frames)
+            .map(|i| (f64::from(i) / fps) as f32)
+            .collect();
+        let clip = &output.clips[0];
+        assert_eq!(clip.tracks.len(), 2);
+        for track in &clip.tracks {
+            assert_eq!(track.times, expected);
+        }
+        let report: Value = serde_json::from_slice(&std::fs::read(&evidence).unwrap()).unwrap();
+        assert_eq!(report["clips"][0]["hold_frames"], frames);
+        assert!(report["clips"][0]["gait_anchor_frame_offset"].is_number());
+    }
+    let prior = (
+        std::fs::read(&glb).unwrap(),
+        std::fs::read(&evidence).unwrap(),
+    );
+    let result = assemble(u32::MAX);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("budget"));
+    assert_eq!(
+        (
+            std::fs::read(glb).unwrap(),
+            std::fs::read(evidence).unwrap()
+        ),
+        prior
+    );
+}
+
+#[test]
 fn assembly_refuses_a_hold_that_cannot_advance_before_publication() {
     let dir = tempfile::tempdir().unwrap();
     write_inputs(dir.path());

@@ -359,7 +359,9 @@ on any track, the command exits 2 without publishing output. Use a longer
 hold if the increment is too small. Cubic holds zero the old outgoing
 tangent and both new tangents to keep the pose flat. As with slicing,
 holds require finite, strictly increasing input times and one complete
-value or cubic triplet per time.
+value or cubic triplet per time. This command always adds a single endpoint,
+even with `--fps`. For a hold that fills every frame on an exact grid,
+use [character assembly](character-assembly.md) with `hold_frames`.
 
 `transform --gait-anchor` is an explicit declaration that each selected clip
 is an in-place cyclic gait. Before rewriting, it samples the configured Root

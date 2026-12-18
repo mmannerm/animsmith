@@ -6,7 +6,7 @@
 use animsmith_core::model::*;
 use animsmith_core::profile::{ResolvedRoles, Role};
 use animsmith_core::transform::{
-    GAIT_ANCHOR_MAX_HORIZONTAL_ACCUMULATION_M, GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES,
+    FrameHolds, GAIT_ANCHOR_MAX_HORIZONTAL_ACCUMULATION_M, GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES,
     GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG, GaitTrajectoryPolicy, align_gait_anchor, hold_extend,
     slice,
 };
@@ -137,7 +137,7 @@ fn hold_extend_appends_final_pose() {
 }
 
 #[test]
-fn one_frame_hold_preserves_the_exact_gait_grid() {
+fn seconds_hold_preserves_a_previously_exact_endpoint() {
     let fps = 30_000.0 / 1_001.0;
     let (skel, mut clip) = open_walk_at_fps(fps);
     slice(&mut clip, 0.0, 12.0 / fps, fps).unwrap();
@@ -153,6 +153,39 @@ fn one_frame_hold_preserves_the_exact_gait_grid() {
         GaitTrajectoryPolicy::InPlace,
     )
     .expect("the exact one-frame hold must remain admissible");
+}
+
+#[test]
+fn frame_holds_supply_the_complete_grid_to_gait() {
+    let fps = 30_000.0 / 1_001.0;
+    let mut holds = FrameHolds::default();
+    for last in 9..=12 {
+        for frames in [1, 3] {
+            let (skel, mut clip) = open_walk_at_fps(fps);
+            slice(&mut clip, 0.0, f64::from(last) / fps, fps).unwrap();
+            let original = clip.clone();
+            holds.extend(&mut clip, frames, fps).unwrap();
+
+            let expected: Vec<_> = (0..=last + frames)
+                .map(|i| (f64::from(i) / fps) as f32)
+                .collect();
+            assert_eq!(clip.duration_s, f64::from(*expected.last().unwrap()));
+            for (track, before) in clip.tracks.iter().zip(&original.tracks) {
+                assert_eq!(track.times, expected);
+                let mut values = vec3_values(before);
+                values.resize(expected.len(), *values.last().unwrap());
+                assert_eq!(vec3_values(track), values);
+            }
+            align_gait_anchor(
+                &skel,
+                &mut clip,
+                &roles(&skel),
+                fps,
+                GaitTrajectoryPolicy::InPlace,
+            )
+            .unwrap();
+        }
+    }
 }
 
 #[test]
@@ -1623,20 +1656,36 @@ fn hold_extend_handles_cubic_tracks() {
         ],
     };
 
+    let mut frames = clip.clone();
+    FrameHolds::default().extend(&mut frames, 3, 1.0).unwrap();
     hold_extend(&mut clip, 0.5).unwrap();
-    assert_eq!(clip.duration_s, 1.5);
-    let [position, rotation] = &clip.tracks[..] else {
-        panic!()
-    };
-    assert_eq!(position.times, [0.0, 1.0, 1.5]);
-    assert_eq!(rotation.times, position.times);
-    assert_eq!(sample_track(position, 1.25), TrackSample::Vec3(z));
-    assert_eq!(sample_track(rotation, 1.25), TrackSample::Quat(-q));
-    assert_eq!(vec3_values(position), [z, x, y, x, z, zero, zero, z, zero]);
-    let TrackValues::Quats(values) = &rotation.values else {
-        panic!()
-    };
-    assert_eq!(values, &[q, t, q, t, -q, null, null, -q, null]);
+
+    for (held, expected) in [
+        (clip, &[0.0, 1.0, 1.5][..]),
+        (frames, &[0.0, 1.0, 2.0, 3.0, 4.0][..]),
+    ] {
+        let [position, rotation] = &held.tracks[..] else {
+            panic!()
+        };
+        assert_eq!(held.duration_s, f64::from(*expected.last().unwrap()));
+        assert_eq!(position.times, expected);
+        assert_eq!(rotation.times, expected);
+        let TrackValues::Quats(values) = &rotation.values else {
+            panic!()
+        };
+        let positions = vec3_values(position);
+        assert_eq!(positions.len(), expected.len() * 3);
+        assert_eq!(values.len(), expected.len() * 3);
+        assert_eq!(&positions[..6], &[z, x, y, x, z, zero]);
+        assert_eq!(&values[..6], &[q, t, q, t, -q, null]);
+        for k in 2..expected.len() {
+            assert_eq!(&positions[3 * k..3 * k + 3], &[zero, z, zero]);
+            assert_eq!(&values[3 * k..3 * k + 3], &[null, -q, null]);
+            let midpoint = f32::midpoint(expected[k - 1], expected[k]);
+            assert_eq!(sample_track(position, midpoint), TrackSample::Vec3(z));
+            assert_eq!(sample_track(rotation, midpoint), TrackSample::Quat(-q));
+        }
+    }
 }
 
 fn keyed_translation(bone: BoneId, times: Vec<f32>) -> Track {
@@ -1647,6 +1696,87 @@ fn keyed_translation(bone: BoneId, times: Vec<f32>) -> Track {
         values: TrackValues::Vec3s((0..times.len()).map(|k| Vec3::X * k as f32).collect()),
         times,
     }
+}
+
+#[test]
+fn frame_holds_classify_each_entire_timeline_and_leave_others_in_seconds() {
+    let fps = 30_000.0 / 1_001.0;
+    let time = |i: u32| (f64::from(i) / fps) as f32;
+    let mut clip = Clip {
+        name: "mixed".into(),
+        duration_s: f64::from(time(10)),
+        tracks: vec![
+            Track {
+                interpolation: Interpolation::Step,
+                ..keyed_translation(0, (0..=10).map(time).collect())
+            },
+            keyed_translation(1, vec![0.0]),
+            keyed_translation(2, vec![0.0, time(10)]),
+            keyed_translation(3, (1..=10).map(time).collect()),
+            keyed_translation(4, (0..=10).map(time).collect()),
+            keyed_translation(5, vec![]),
+        ],
+    };
+    clip.tracks[4].times[3] = time(3).next_up();
+    let mut seconds = clip.clone();
+    hold_extend(&mut seconds, 3.0 / fps).unwrap();
+    FrameHolds::default().extend(&mut clip, 3, fps).unwrap();
+
+    assert_eq!(clip.tracks[0].times, (0..=13).map(time).collect::<Vec<_>>());
+    assert_eq!(&vec3_values(&clip.tracks[0])[10..], &[Vec3::X * 10.0; 4]);
+    assert_eq!(clip.tracks[1].times, (0..=3).map(time).collect::<Vec<_>>());
+    assert_eq!(seconds.tracks[0].times.len(), 12);
+    for (track, reference) in clip.tracks[2..].iter().zip(&seconds.tracks[2..]) {
+        assert_eq!(track.times, reference.times);
+        assert_eq!(vec3_values(track), vec3_values(reference));
+    }
+}
+
+#[test]
+fn frame_holds_refuse_unrepresentable_steps_and_excess_work_atomically() {
+    let mut holds = FrameHolds::default();
+    let mut clip = Clip {
+        name: "singleton".into(),
+        duration_s: 0.0,
+        tracks: vec![keyed_translation(0, vec![0.0])],
+    };
+    let before = format!("{clip:?}");
+    holds.extend(&mut clip, 0, FPS).unwrap();
+    assert_eq!(format!("{clip:?}"), before);
+    // At 1 / f32::MAX the first key fits, but the second overflows.
+    for fps in [
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::MAX,
+        1.0 / f64::from(f32::MAX),
+    ] {
+        holds.extend(&mut clip, 2, fps).unwrap_err();
+        assert_eq!(format!("{clip:?}"), before);
+    }
+    // Expanding to four samples on this skeleton would exceed the pose budget.
+    let mut pruning = FrameHolds::for_pose_sampling(GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES / 3);
+    assert!(
+        pruning
+            .extend(&mut clip, 3, FPS)
+            .unwrap_err()
+            .contains("budget")
+    );
+    assert_eq!(format!("{clip:?}"), before);
+    let mut other = clip.clone();
+    pruning.extend(&mut other, 2, FPS).unwrap();
+    holds.extend(&mut other, 2, FPS).unwrap();
+    // This track alone would fit. The previous clip spent two keys.
+    let frames = GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES as u32 - 1;
+    let error = holds.extend(&mut clip, frames, FPS).unwrap_err();
+    assert!(error.contains("budget"), "{error}");
+    assert_eq!(format!("{clip:?}"), before);
+    clip.tracks.push(keyed_translation(1, vec![0.0, 65_536.0]));
+    let before = format!("{clip:?}");
+    let error = holds.extend(&mut clip, 3, 1_000.0).unwrap_err();
+    assert!(error.contains("track 1"), "{error}");
+    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]

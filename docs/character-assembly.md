@@ -112,11 +112,23 @@ apply:
   [slice rules](cli.md) and refuse a retiming that gives two retained keys
   the same time. A single-frame window keeps the last matching key per track.
 - `drop_closing_endpoint = true`: remove one final key from every channel;
-- `hold_frames = N`: for positive `N`, duplicate the final pose after
-  `N / fps` seconds. Assembly refuses before publication if any appended
-  time would overflow or fail to advance at `f32` precision. Each track
-  must have finite, strictly increasing times and one complete value or
-  cubic triplet per time.
+- `hold_frames = N` repeats the final pose of each nonempty track. After
+  windowing and closing-key removal, assembly checks every stored time
+  against the same zero-based grid as gait. If all keys match
+  `(index / fps)` rounded once to `f32`, a hold after frame `k` adds keys
+  for every frame from `k + 1` through `k + N`. A track with only frame
+  zero qualifies. Zero requested frames leave the clip unchanged.
+  Sparse, offset and other off-grid tracks keep one
+  [seconds-based endpoint](cli.md) after `N / fps` seconds. Assembly
+  never snaps authored times. A mixed clip can still fail gait checks.
+
+  Holds require finite, strictly increasing times and a complete value or
+  cubic triplet per key. Assembly refuses before publication if any new
+  time overflows or fails to advance at `f32` precision. Each expanded grid
+  may contain up to 1,000,000 keys. The recipe may add up to 1,000,000
+  grid keys across all tracks and clips. With constant-track pruning,
+  each expanded grid length times the skeleton's bone count must also
+  fit 1,000,000 samples.
 - `gait_anchor = true`: explicitly declare an in-place cyclic gait and run the
   measured gait-anchor transform using the selected `animsmith.toml` rig
   configuration. Assembly refuses before publication when the Root role (or

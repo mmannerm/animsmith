@@ -163,14 +163,42 @@ before this addition. Success requires a finite positive duration and a
 finite, strictly later time. Kani compares the
 result with the previous timestamp calculation, `last + (seconds as f32)`.
 Every valid result must survive bit-for-bit. Refusal requires a nonfinite
-or non-advancing result. This preserves existing exact frame endpoints
-when a hold precedes gait alignment. The covers exercise a successful hold,
-a positive duration lost to rounding, and overflow.
+or non-advancing result. The covers exercise a successful hold, a positive
+duration lost to rounding, and overflow.
 
-`hold_extend` returns `Result<(), String>`. Callers must handle
-refusal. Rust tests check atomicity when a later track fails, and the
-CLI tests check publication. Run all three harnesses together with
-`cargo kani -p animsmith-core --lib`.
+## Optional Kani checks for frame holds
+
+```console
+$ cargo kani -p animsmith-core --lib --harness frame_grid
+```
+
+At 30000/1001 fps, adding a rounded frame duration to the stored time
+for frame 10 lands one `f32` step before frame 11. A three-frame jump
+would also skip frames 11 and 12. On an exact grid, assembly generates
+each new key from its index using the same division and rounding as gait.
+
+- `hold_span_covers_every_frame` checks the production range against
+  wider integer arithmetic for arbitrary track lengths, frame requests,
+  per-track limits and prior budget use. Given a nonempty prefix ending
+  at `k`, every requested position `j` in `1..=N` maps to `k + j`.
+  The range has exactly `N` entries. Requests that overflow or exceed
+  either budget fail.
+- `accepted_times_are_strict_and_unchanged` checks arbitrary `f32` pairs.
+  Each accepted time is finite, later than its finite predecessor and
+  bit-identical to the candidate. The input is already strictly ordered.
+  Each loop iteration uses the last accepted time as its predecessor,
+  so induction extends that ordering to the entire hold.
+- `held_times_recover_frame_count` checks frames 1 through 31 at
+  30000/1001 fps. For each of these indices the stored time advances,
+  matches the rounded quotient and yields the same interval count
+  through gait's duration check. This floating-point proof is bounded
+  to those indices and that rate.
+
+Run all six harnesses with `cargo kani -p animsmith-core --lib`.
+The range and pair arguments rely on the Rust loop visiting each index
+in order. Rust tests exercise grid selection, budget accounting across
+clips, buffer writes, flat cubic poses, atomic refusal and the published
+assembly after gait alignment.
 
 ## no-default-features
 

@@ -3,6 +3,9 @@
 //! removal, and gait-anchor rotation. Scope rule (DESIGN.md §1): animsmith may rewrite a clip
 //! only in ways whose correctness its own checks can verify.
 
+mod frame_grid;
+
+use self::frame_grid::{FrameGrid, advancing_time, hold_span};
 use crate::checks::constant_track::{is_constant_track, quaternion_angular_delta};
 use crate::metrics::{
     RootYawHeadingAxis, foot_cycle_metrics, horizontal_heading, select_horizontal_heading_axis,
@@ -1037,10 +1040,8 @@ fn slice_preserves_strict_order() {
 }
 
 fn hold_end(last: f32, hold_s: f64) -> Option<f32> {
-    // Preserve the original f32 arithmetic. Adding in f64 can move an
-    // otherwise exact one-frame hold off the gait grid by one f32 step.
-    let end = last + hold_s as f32;
-    (end.is_finite() && end > last).then_some(end)
+    // Seconds-based requests retain the original f32 arithmetic.
+    advancing_time(last, last + hold_s as f32)
 }
 
 #[cfg(kani)]
@@ -1083,43 +1084,125 @@ fn hold_advances_or_refuses() {
 /// or a new key that is not finite and strictly later at `f32` precision.
 /// On error the entire clip is unchanged.
 pub fn hold_extend(clip: &mut Clip, hold_s: f64) -> Result<(), String> {
-    fn append<T: Copy>(values: &mut Vec<T>, index: usize, cubic: bool, zero: T) {
+    if !hold_s.is_finite() || hold_s <= 0.0 {
+        return Err("cannot hold: expected a positive finite duration".into());
+    }
+    apply_hold(clip, |_, last, times| append_endpoint(times, last, hold_s))
+}
+
+/// Frame-based holds for one assembly. Reuse the same instance across clips
+/// to bound the total number of newly generated grid keys.
+#[derive(Default)]
+pub struct FrameHolds {
+    generated: usize,
+    sampled_bones: usize,
+}
+
+impl FrameHolds {
+    /// Also bound each expanded grid by the number of poses it will require
+    /// when sampling the clip on a skeleton, for example during pruning.
+    pub fn for_pose_sampling(bones: usize) -> Self {
+        Self {
+            generated: 0,
+            sampled_bones: bones,
+        }
+    }
+
+    /// Append a copy of the last pose at every requested frame on tracks
+    /// with exact keys at 0, 1/fps, ..., k/fps. Other nonempty tracks get
+    /// one [seconds-based endpoint](hold_extend) after `frames / fps`.
+    /// Zero frames leave the clip unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Refuse invalid fps, malformed tracks or any unrepresentable advance.
+    /// Each extended grid and the aggregate number of new grid keys must fit
+    /// the [sample budget](GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES).
+    /// On error both the clip and the budget are unchanged.
+    pub fn extend(&mut self, clip: &mut Clip, frames: u32, fps: f64) -> Result<(), String> {
+        if frames == 0 {
+            return Ok(());
+        }
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err("cannot hold: expected a positive finite frame rate".into());
+        }
+        let grid = FrameGrid { fps };
+        let track_limit = GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES / self.sampled_bones.max(1);
+        let mut generated = self.generated;
+        apply_hold(clip, |track, mut last, times| {
+            if !grid.is_prefix(&track.times) {
+                return append_endpoint(times, last, f64::from(frames) / fps);
+            }
+            let span = hold_span(track.key_count(), frames, generated, track_limit)
+                .ok_or_else(|| format!(
+                    "{frames} held frames exceed the grid sample budget ({} keys, limit {track_limit} per track, {generated} of {GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES} new keys used)",
+                    track.key_count()
+                ))?;
+            generated += span.len();
+            for index in span {
+                last = grid
+                    .held_time(last, index)
+                    .ok_or_else(|| invalid_hold_time(last))?;
+                times.push(last);
+            }
+            Ok(())
+        })?;
+        self.generated = generated;
+        Ok(())
+    }
+}
+
+fn invalid_hold_time(last: f32) -> String {
+    format!("expected a finite time after {last} at f32 precision")
+}
+
+fn append_endpoint(times: &mut Vec<f32>, last: f32, seconds: f64) -> Result<(), String> {
+    times.push(hold_end(last, seconds).ok_or_else(|| invalid_hold_time(last))?);
+    Ok(())
+}
+
+fn apply_hold(
+    clip: &mut Clip,
+    mut plan: impl FnMut(&Track, f32, &mut Vec<f32>) -> Result<(), String>,
+) -> Result<(), String> {
+    fn append<T: Copy>(values: &mut Vec<T>, index: usize, cubic: bool, zero: T, count: usize) {
         let value = values[index];
         if cubic {
             // A flat Hermite hold also clears the old outgoing tangent.
             values[index + 1] = zero;
-            values.extend_from_slice(&[zero, value, zero]);
+            values.extend(std::iter::repeat_n([zero, value, zero], count).flatten());
         } else {
-            values.push(value);
+            values.extend(std::iter::repeat_n(value, count));
         }
     }
 
-    if !hold_s.is_finite() || hold_s <= 0.0 {
-        return Err("cannot hold: expected a positive finite duration".into());
-    }
-
-    // A hold can advance one track and round back to the last time on another.
+    // Check every new time before editing any track. One track can advance
+    // while a later one rounds back to its final key or exceeds the budget.
+    let mut times = Vec::new();
     let mut plans = Vec::with_capacity(clip.tracks.len());
     for (index, track) in clip.tracks.iter_mut().enumerate() {
         track
             .validate_key_layout()
             .map_err(|reason| format!("cannot hold track {index}: {reason}"))?;
         if let Some(&last) = track.times.last() {
-            let end = hold_end(last, hold_s).ok_or_else(|| format!(
-                "cannot hold track {index}: expected a finite time after {last} at f32 precision"
-            ))?;
-            plans.push((track, end));
+            let start = times.len();
+            plan(track, last, &mut times)
+                .map_err(|reason| format!("cannot hold track {index}: {reason}"))?;
+            plans.push((track, start..times.len()));
         }
     }
-    for (track, end) in plans {
+    for (track, range) in plans {
         let index = track.value_index(track.key_count() - 1);
         let cubic = track.interpolation == Interpolation::CubicSpline;
-        track.times.push(end);
+        let count = range.len();
+        track.times.extend_from_slice(&times[range]);
         match &mut track.values {
-            TrackValues::Vec3s(v) => append(v, index, cubic, Vec3::ZERO),
-            TrackValues::Quats(v) => append(v, index, cubic, Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)),
+            TrackValues::Vec3s(v) => append(v, index, cubic, Vec3::ZERO, count),
+            TrackValues::Quats(v) => {
+                append(v, index, cubic, Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), count)
+            }
         }
-        clip.duration_s = clip.duration_s.max(f64::from(end));
+        clip.duration_s = clip.duration_s.max(f64::from(track.end_time()));
     }
     Ok(())
 }
@@ -1581,24 +1664,15 @@ fn verify_trajectory_frame_grid(
     skeleton_bones: usize,
     fps: f64,
 ) -> Result<Vec<f32>, String> {
-    let intervals = clip.duration_s * fps;
-    let interval_tolerance = f64::from(f32::EPSILON) * intervals.abs().max(1.0) * 4.0;
-    let rounded_intervals = intervals.round();
-    if !fps.is_finite()
-        || fps <= 0.0
-        || !clip.duration_s.is_finite()
-        || clip.duration_s <= 0.0
-        || !intervals.is_finite()
-        || (intervals - rounded_intervals).abs() > interval_tolerance
-        || rounded_intervals < 1.0
-    {
+    let grid = FrameGrid { fps };
+    let Some(rounded_intervals) = grid.intervals(clip.duration_s) else {
         return Err(format!(
             "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
              {:?} (index {bone}) has no finite whole-frame trajectory grid at {fps} fps over \
              {:.6} s; {GAIT_TRAJECTORY_ALTERNATIVES}",
             clip.name, bone_name, clip.duration_s
         ));
-    }
+    };
     // `usize::MAX as f64` rounds upward on 64-bit targets. Rejecting the
     // boundary itself is the conservative checked conversion: every value
     // admitted below it converts and still has room for the closing `+ 1`.
@@ -1673,9 +1747,7 @@ fn verify_trajectory_frame_grid(
         ));
     }
 
-    let sampling_times: Vec<f32> = (0..expected_keys)
-        .map(|key| (key as f64 / fps) as f32)
-        .collect();
+    let sampling_times: Vec<f32> = (0..expected_keys).map(|key| grid.time(key)).collect();
     for (track_index, track) in clip.tracks.iter().enumerate() {
         if is_rotation_invariant_track(track) {
             continue;
@@ -1693,11 +1765,7 @@ fn verify_trajectory_frame_grid(
         }
         for (key, &time) in track.times.iter().enumerate() {
             let expected = sampling_times[key];
-            let grid_endpoint = ((expected_keys - 1) as f64 / fps) as f32;
-            if time != expected
-                || (key + 1 == expected_keys
-                    && (time != grid_endpoint || time != clip.duration_s as f32))
-            {
+            if time != expected || (key + 1 == expected_keys && time != clip.duration_s as f32) {
                 return Err(format!(
                     "cannot gait-anchor clip {:?} under the in-place policy: selected {role} \
                      bone {:?} (index {bone}) has duplicate/non-frame-aligned whole-frame \
