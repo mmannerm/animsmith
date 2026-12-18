@@ -849,59 +849,66 @@ fn the_staging_tool_takes_one_argument_and_refuses_every_other_invocation() {
     }
 }
 
-/// Build the `stage_release_docs` example and answer where it landed.
-///
-/// Cargo puts an example beside the test binary's own profile directory —
-/// `<target>/<profile>/examples/<example>` next to
-/// `<target>/<profile>/deps/<test>` — so this test's path names the target
-/// directory and the profile to build into, and the binary it finds there
-/// is the one the documented `cargo run` would have used.
-fn staging_example() -> PathBuf {
-    let test = std::env::current_exe().expect("the test binary's path");
-    let profile_dir = test
-        .parent()
-        .and_then(Path::parent)
-        .expect("the test does not sit in <target>/<profile>/deps");
-    let profile = profile_dir
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .expect("the build profile directory has no name");
-    let target_dir = profile_dir.parent().expect("the target directory");
-
+/// Build the staging example independently of the outer test's Cargo layout.
+fn staging_example(target_dir: &Path) -> PathBuf {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
-    let mut build = Command::new(cargo);
-    build
-        .args(["build", "--quiet", "-p", "animsmith"])
-        .args(["--example", "stage_release_docs"])
+    let build = Command::new(cargo)
+        .args(["build", "--locked", "--quiet", "-p", "animsmith"])
+        .args(["--example", "stage_release_docs", "--profile", "dev"])
+        .arg("--message-format=json-render-diagnostics")
         .arg("--target-dir")
         .arg(target_dir)
-        .current_dir(animsmith_testkit::repo_root());
-    // Cargo names the dev profile's directory `debug`; every other
-    // profile's directory carries the profile's own name.
-    if profile != "debug" {
-        build.args(["--profile", profile]);
-    }
-    let status = build.status().expect("runs cargo build --example");
-    assert!(status.success(), "cargo build --example must succeed");
+        .current_dir(animsmith_testkit::repo_root())
+        .output()
+        .expect("runs cargo build --example");
+    assert!(
+        build.status.success(),
+        "cargo build --example failed ({}): {}",
+        build.status,
+        String::from_utf8_lossy(&build.stderr)
+    );
 
-    let example = profile_dir.join("examples").join(format!(
-        "stage_release_docs{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(example.is_file(), "{} was not built", example.display());
-    example
+    let messages = String::from_utf8(build.stdout).expect("Cargo messages are UTF-8");
+    let executable = messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|message| {
+            let target = &message["target"];
+            if message["reason"] != "compiler-artifact"
+                || target["name"] != "stage_release_docs"
+                || !target["kind"]
+                    .as_array()
+                    .is_some_and(|kinds| kinds.iter().any(|kind| kind == "example"))
+            {
+                return None;
+            }
+            message["executable"].as_str().map(PathBuf::from)
+        })
+        .expect("Cargo reports the staging example executable");
+    assert!(
+        executable.is_file(),
+        "{} was not built",
+        executable.display()
+    );
+    executable
 }
 
 #[test]
-fn the_staging_example_stages_the_next_release_restores_it_and_refuses_a_bad_invocation() {
+fn the_staging_example_stages_releases_and_protects_the_repository() {
+    let target_dir = tempfile::tempdir().expect("temporary staging example build directory");
+    let example = staging_example(target_dir.path());
+    check_staging_and_invocation(&example);
+    check_repository_override(&example);
+}
+
+fn check_staging_and_invocation(example: &Path) {
     let documented = documented_release();
     let fixture = Fixture::new(documented);
     let before = fixture.snapshot();
-    let example = staging_example();
     let next = documented.next_minor();
 
     let run = |arguments: &[&str]| {
-        Command::new(&example)
+        Command::new(example)
             .args(arguments)
             .env("ANIMSMITH_DOCS_ROOT", fixture.root())
             .env_remove("ANIMSMITH_RELEASE_PR")
@@ -964,10 +971,8 @@ fn the_staging_example_stages_the_next_release_restores_it_and_refuses_a_bad_inv
     );
 }
 
-#[test]
-fn the_staging_example_refuses_a_root_override_that_names_the_repository() {
+fn check_repository_override(example: &Path) {
     let repository = animsmith_testkit::repo_root();
-    let example = staging_example();
     let before = repository_docs();
 
     // Every spelling of the repository, because the override exists only to
@@ -978,7 +983,7 @@ fn the_staging_example_refuses_a_root_override_that_names_the_repository() {
         repository.join("crates").join(".."),
         repository.clone(),
     ] {
-        let refused = Command::new(&example)
+        let refused = Command::new(example)
             .env("ANIMSMITH_DOCS_ROOT", &overridden)
             .env_remove("ANIMSMITH_RELEASE_PR")
             .output()
