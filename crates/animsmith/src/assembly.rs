@@ -2704,7 +2704,8 @@ fn process_clip_before_copy(
         }
     }
     if recipe.hold_frames > 0 {
-        animsmith_core::transform::hold_extend(&mut clip, f64::from(recipe.hold_frames) / fps);
+        animsmith_core::transform::hold_extend(&mut clip, f64::from(recipe.hold_frames) / fps)
+            .map_err(|reason| format!("{context} {:?}: {reason}", clip.name))?;
     }
     let bone_correspondence = AssemblyBoneCorrespondence::new(
         &source.skeleton,

@@ -830,6 +830,31 @@ fn duplicate_inspected_mesh_instance_name_fails_closed_without_publication() {
 }
 
 #[test]
+fn assembly_refuses_a_hold_that_cannot_advance_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    write_inputs(dir.path());
+    let mut motion = animsmith_fbx::load(&dir.path().join("inputs/motion.fbx")).unwrap();
+    // A 3 ms hold is less than half the spacing of f32 times at this end.
+    let clip = &mut motion.clips[0];
+    clip.duration_s = 65536.0;
+    *clip.tracks[0].times.last_mut().unwrap() = 65536.0;
+    animsmith_gltf::write::write(&motion, &dir.path().join("inputs/motion.glb")).unwrap();
+    let recipe = success_recipe()
+        .replace("motion.fbx", "motion.glb")
+        .replace("fps = 30.0", "fps = 1000.0")
+        .replace("frame_window = [1, 31]\n", "")
+        .replace("drop_closing_endpoint = true\n", "");
+    std::fs::write(dir.path().join("recipe.toml"), recipe).unwrap();
+
+    let output = run(dir.path());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(error.contains("cannot hold track 0"), "{error}");
+    assert!(!dir.path().join("character.glb").exists());
+    assert!(!dir.path().join("character.assembly.json").exists());
+}
+
+#[test]
 fn invalid_recipe_leaves_no_partial_outputs() {
     let dir = tempfile::tempdir().expect("creates temp directory");
     write_inputs(dir.path());

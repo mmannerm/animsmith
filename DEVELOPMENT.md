@@ -150,6 +150,24 @@ The harness checks index and length calculations. It assumes the caller
 selects a valid interval. Rust tests exercise selection, actual buffer
 edits, error handling and the pose inside a cubic hold.
 
+## Optional Kani check for hold timing
+
+```console
+$ cargo kani -p animsmith-core --lib --harness hold_advances_or_refuses
+```
+
+For any finite `f32` final time and arbitrary `f64` duration, Kani checks
+the production `hold_end` helper. A successful extension has a finite,
+positive duration and a finite, strictly later time. The timestamp must
+match the sum in `f64` rounded to `f32`. Refusal requires that this sum
+cannot yield a finite, later key. The covers exercise a successful hold,
+a positive duration lost to rounding, and overflow.
+
+`hold_extend` now returns `Result<(), String>`. Callers must handle
+refusal. Rust tests check atomicity when a later track fails, and the
+CLI tests check publication. Run all three harnesses together with
+`cargo kani -p animsmith-core --lib`.
+
 ## no-default-features
 
 The default CLI build includes FBX support through `ufbx` and the HTML

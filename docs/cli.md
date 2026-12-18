@@ -341,7 +341,8 @@ or output errors emit no result and exit 2. Collection transition-family
 reload/evaluation is a separate command boundary.
 
 `transform --slice START:END` keeps keys in an inclusive window in seconds
-and subtracts `START` from their times. A half-frame margin at `--fps` lets
+and subtracts `START` from their times. Both bounds must be finite with
+`START < END`, and `--fps` must be finite and positive. A half-frame margin lets
 keys just outside the window snap to its boundaries. Of keys at or before
 the start, the last wins. Of keys at or after the end, the first wins.
 Values and cubic tangents are copied unchanged.
@@ -350,6 +351,13 @@ If the endpoints become indistinguishable at `f32` precision or two retained
 keys round to the same time, the command exits 2 before writing output.
 Try moving the cut or adjusting the source key spacing. Changing `--fps`
 only changes the margin for this operation.
+
+`transform --hold-extend SECONDS` repeats each nonempty track's final
+value after a finite, positive duration. The new time is computed in
+`f64` and stored as `f32`. If it overflows or rounds back to the last key
+on any track, the command exits 2 without publishing output. Use a longer
+hold if the increment is too small. Cubic holds zero the old outgoing
+tangent and both new tangents to keep the pose flat.
 
 `transform --gait-anchor` is an explicit declaration that each selected clip
 is an in-place cyclic gait. Before rewriting, it samples the configured Root

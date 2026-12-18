@@ -112,7 +112,9 @@ apply:
   [slice rules](cli.md) and refuse a retiming that gives two retained keys
   the same time. A single-frame window keeps the last matching key per track.
 - `drop_closing_endpoint = true`: remove one final key from every channel;
-- `hold_frames = N`: duplicate the final pose after `N / fps` seconds;
+- `hold_frames = N`: for positive `N`, duplicate the final pose after
+  `N / fps` seconds. Assembly refuses before publication if any appended
+  time would overflow or fail to advance at `f32` precision.
 - `gait_anchor = true`: explicitly declare an in-place cyclic gait and run the
   measured gait-anchor transform using the selected `animsmith.toml` rig
   configuration. Assembly refuses before publication when the Root role (or

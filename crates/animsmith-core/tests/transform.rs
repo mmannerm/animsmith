@@ -129,7 +129,7 @@ fn hold_extend_appends_final_pose() {
     let (_, mut clip) = open_walk();
     let before_end = clip.tracks[0].end_time();
     let last = clip.tracks[0].key_vec3(clip.tracks[0].key_count() - 1);
-    hold_extend(&mut clip, 1.0);
+    hold_extend(&mut clip, 1.0).unwrap();
     let track = &clip.tracks[0];
     assert!((track.end_time() - (before_end + 1.0)).abs() < 1e-5);
     assert_eq!(track.key_vec3(track.key_count() - 1), last);
@@ -1604,7 +1604,8 @@ fn hold_extend_handles_cubic_tracks() {
         ],
     };
 
-    hold_extend(&mut clip, 0.5);
+    hold_extend(&mut clip, 0.5).unwrap();
+    assert_eq!(clip.duration_s, 1.5);
     let [position, rotation] = &clip.tracks[..] else {
         panic!()
     };
@@ -1627,6 +1628,42 @@ fn keyed_translation(bone: BoneId, times: Vec<f32>) -> Track {
         values: TrackValues::Vec3s((0..times.len()).map(|k| Vec3::X * k as f32).collect()),
         times,
     }
+}
+
+#[test]
+fn hold_requires_a_representable_advance_on_every_track_before_editing() {
+    let mut clip = Clip {
+        name: "mixed".into(),
+        duration_s: 1.0,
+        tracks: vec![
+            keyed_translation(0, vec![0.0]),
+            keyed_translation(1, vec![0.0, 1.0]),
+        ],
+    };
+    let before = format!("{clip:?}");
+    let half_ulp = f64::from(f32::EPSILON) / 2.0;
+    for seconds in [
+        0.0,
+        -0.25,
+        f64::NAN,
+        f64::INFINITY,
+        f64::MAX,
+        1e-20,
+        half_ulp,
+    ] {
+        let error = hold_extend(&mut clip, seconds).unwrap_err();
+        if seconds > 0.0 && seconds <= half_ulp {
+            assert!(error.contains("track 1"), "{error}");
+        }
+        assert_eq!(format!("{clip:?}"), before, "{seconds}");
+    }
+
+    // At 1.0 the midpoint rounds to even. Narrowing the duration first
+    // would incorrectly reject this slightly larger, representable advance.
+    hold_extend(&mut clip, half_ulp + f64::EPSILON).unwrap();
+    assert_eq!(clip.tracks[0].end_time(), half_ulp as f32);
+    assert_eq!(clip.tracks[1].end_time(), 1.0_f32.next_up());
+    assert_eq!(clip.duration_s, f64::from(1.0_f32.next_up()));
 }
 
 #[test]
@@ -1698,23 +1735,34 @@ fn slice_refuses_rounded_collisions_before_changing_any_track() {
 }
 
 #[test]
-fn slice_rejects_invalid_windows_and_tracks() {
+fn slice_and_hold_reject_invalid_timing_and_mismatched_tracks() {
     let (_, mut clip) = open_walk();
+    let before = format!("{clip:?}");
     for (start, end, fps) in [
         (0.0, 0.5, 0.0),
+        (0.0, 0.5, -1.0),
+        (0.0, 0.5, f64::INFINITY),
         (0.0, 0.5, f64::NAN),
         (0.5, 0.25, FPS),
         (0.5, 0.5_f64.next_up(), FPS),
         (0.0, f64::INFINITY, FPS),
     ] {
         assert!(slice(&mut clip, start, end, fps).is_err());
+        assert_eq!(format!("{clip:?}"), before);
     }
-    clip.tracks[0].times.push(2.0);
+    clip.tracks[1].times.push(2.0);
+    let before = format!("{clip:?}");
     assert!(
         slice(&mut clip, 0.0, 0.5, FPS)
             .unwrap_err()
             .contains("value_count_mismatch")
     );
+    assert!(
+        hold_extend(&mut clip, 0.5)
+            .unwrap_err()
+            .contains("value_count_mismatch")
+    );
+    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]

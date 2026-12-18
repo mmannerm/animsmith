@@ -4769,7 +4769,7 @@ root_position_xz = "extract"
 }
 
 #[test]
-fn transform_slice_refuses_rounded_key_collision_without_publishing() {
+fn transform_refuses_invalid_times_without_publishing() {
     let dir = unique_temp_dir("slice-collision");
     let input = dir.path().join("input.glb");
     let output = dir.path().join("output.glb");
@@ -4779,17 +4779,51 @@ fn transform_slice_refuses_rounded_key_collision_without_publishing() {
     animsmith_gltf::write::write(&doc, &input).unwrap();
     std::fs::write(&output, b"existing output").unwrap();
 
-    let result = animsmith()
-        .arg("transform")
-        .arg(input)
-        .args(["--slice", "0.3:2", "-o"])
-        .arg(&output)
-        .output()
-        .unwrap();
-    assert_eq!(result.status.code(), Some(2), "{}", stderr(&result));
-    assert!(result.stdout.is_empty());
-    assert!(stderr(&result).contains("clip \"sway\": cannot slice track 0: key times collide"));
-    assert_eq!(std::fs::read(output).unwrap(), b"existing output");
+    let original = std::fs::read(&input).unwrap();
+    let refuse = |args: &[&str], reason: &str| {
+        let result = animsmith()
+            .arg("transform")
+            .arg(&input)
+            .args(args)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&result)
+        );
+        assert!(result.stdout.is_empty());
+        assert!(
+            stderr(&result).contains(reason),
+            "{args:?}: {}",
+            stderr(&result)
+        );
+        assert_eq!(std::fs::read(&input).unwrap(), original);
+        assert_eq!(std::fs::read(&output).unwrap(), b"existing output");
+    };
+    refuse(
+        &["--slice", "0.3:2"],
+        "clip \"sway\": cannot slice track 0: key times collide",
+    );
+    for bad in ["0", "-0.25", "NaN", "inf"] {
+        refuse(
+            &[&format!("--hold-extend={bad}")],
+            "positive finite duration",
+        );
+        refuse(
+            &["--slice=0:1", &format!("--fps={bad}")],
+            "positive finite fps",
+        );
+    }
+    refuse(&["--slice=0:inf"], "window must be finite");
+    refuse(
+        &["--hold-extend=1e-20"],
+        "clip \"sway\": cannot hold track 0",
+    );
+    refuse(&["--hold-extend=1e100"], "expected a finite time after");
 }
 
 #[test]
