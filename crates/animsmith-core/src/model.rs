@@ -8,6 +8,7 @@
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 /// Stable machine-readable reason a positive-uniform affine linear part failed
 /// classification.
@@ -431,6 +432,34 @@ pub enum Interpolation {
     CubicSpline,
 }
 
+impl Interpolation {
+    pub(crate) fn key_stride(self) -> usize {
+        match self {
+            Self::CubicSpline => 3,
+            Self::Linear | Self::Step => 1,
+        }
+    }
+
+    pub(crate) fn value_index(self, key: usize) -> usize {
+        let stride = self.key_stride();
+        key * stride + stride / 2
+    }
+
+    /// Stored elements for complete keys in a validated track.
+    pub(crate) fn stored_range(self, keys: Range<usize>) -> Range<usize> {
+        let stride = self.key_stride();
+        keys.start * stride..keys.end * stride
+    }
+
+    /// Assembly also accepts hand-built tracks with short value buffers.
+    fn trimmed_lengths(self, keys: usize, values: usize, remove: usize) -> (usize, usize) {
+        (
+            keys - remove,
+            values.saturating_sub(remove * self.key_stride()),
+        )
+    }
+}
+
 /// Storage for a track's key values.
 #[derive(Debug, Clone)]
 pub enum TrackValues {
@@ -453,6 +482,13 @@ impl TrackValues {
     /// Whether there are no stored values.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    pub(crate) fn all_finite(&self) -> bool {
+        match self {
+            Self::Vec3s(v) => v.iter().all(|x| x.is_finite()),
+            Self::Quats(v) => v.iter().all(|x| x.is_finite()),
+        }
     }
 }
 
@@ -478,32 +514,51 @@ impl Track {
         self.times.len()
     }
 
+    pub(crate) fn expected_value_count(&self) -> Option<usize> {
+        self.key_count()
+            .checked_mul(self.interpolation.key_stride())
+    }
+
+    pub(crate) fn storage_matches_property(&self) -> bool {
+        match &self.values {
+            TrackValues::Quats(_) => self.property == Property::Rotation,
+            TrackValues::Vec3s(_) => {
+                matches!(self.property, Property::Translation | Property::Scale)
+            }
+        }
+    }
+
+    /// Drop complete trailing keys. The caller establishes count <= key_count().
+    pub(crate) fn remove_suffix(&mut self, count: usize) {
+        let (keys, keep) =
+            self.interpolation
+                .trimmed_lengths(self.key_count(), self.values.len(), count);
+        self.times.truncate(keys);
+        match &mut self.values {
+            TrackValues::Vec3s(v) => v.truncate(keep),
+            TrackValues::Quats(v) => v.truncate(keep),
+        }
+    }
+
     /// Validate the timeline and its storage layout without inspecting
     /// the payload. Slicing can then copy complete keys verbatim.
-    pub(crate) fn validated_key_stride(&self) -> Result<usize, TrackShapeViolation> {
+    pub(crate) fn validate_key_layout(&self) -> Result<(), TrackShapeViolation> {
         if self.times.iter().any(|time| !time.is_finite()) {
             return Err(TrackShapeViolation::NonFiniteTime);
         }
         if !self.times.is_sorted_by(|a, b| a < b) {
             return Err(TrackShapeViolation::TimesNotStrictlyIncreasing);
         }
-        let stride = match self.interpolation {
-            Interpolation::CubicSpline => 3,
-            Interpolation::Linear | Interpolation::Step => 1,
-        };
-        if self.key_count().checked_mul(stride) != Some(self.values.len()) {
+        if self.expected_value_count() != Some(self.values.len()) {
             return Err(TrackShapeViolation::ValueCountMismatch);
         }
-        Ok(stride)
+        Ok(())
     }
 
     /// Index into `values` of keyframe `k`'s value element (skips
     /// tangents for cubic tracks).
     pub fn value_index(&self, k: usize) -> usize {
-        match self.interpolation {
-            Interpolation::CubicSpline => 3 * k + 1,
-            _ => k,
-        }
+        self.interpolation.value_index(k)
     }
 
     /// Keyframe `k`'s value, for Vec3 tracks.
@@ -1595,20 +1650,11 @@ pub(crate) fn validate_track_shape(
 ) -> Result<(), DocumentShapeError> {
     let violation = if track.times.is_empty() {
         Some(TrackShapeViolation::EmptyTimes)
-    } else if let Err(violation) = track.validated_key_stride() {
+    } else if let Err(violation) = track.validate_key_layout() {
         Some(violation)
-    } else if !matches!(
-        (&track.values, track.property),
-        (
-            TrackValues::Vec3s(_),
-            Property::Translation | Property::Scale
-        ) | (TrackValues::Quats(_), Property::Rotation)
-    ) {
+    } else if !track.storage_matches_property() {
         Some(TrackShapeViolation::ValueTypeMismatchesProperty)
-    } else if match &track.values {
-        TrackValues::Vec3s(values) => values.iter().any(|value| !value.is_finite()),
-        TrackValues::Quats(values) => values.iter().any(|value| !value.is_finite()),
-    } {
+    } else if !track.values.all_finite() {
         Some(TrackShapeViolation::NonFiniteValue)
     } else {
         None

@@ -935,59 +935,34 @@ fn validate_cubic(track: &Track, track_index: usize) -> Result<(), FootCycleClip
     if track.times.len() <= 1 {
         return Ok(());
     }
-    match &track.values {
-        TrackValues::Vec3s(values) => {
-            let reference = values[1];
-            for key in 0..track.times.len() {
-                if !same_vec3(values[3 * key + 1], reference) {
-                    return Err(FootCycleClipWarpError::UnsupportedCubicSpline {
-                        track_index,
-                        reason: FootCycleCubicSplineRefusalV1::DifferingValues,
-                    });
-                }
-                if values[3 * key] != Vec3::ZERO || values[3 * key + 2] != Vec3::ZERO {
-                    return Err(FootCycleClipWarpError::UnsupportedCubicSpline {
-                        track_index,
-                        reason: FootCycleCubicSplineRefusalV1::NonZeroTangent,
-                    });
-                }
+    // The shape check has already established three elements per key.
+    fn check<T: Copy + PartialEq, const N: usize>(
+        values: &[T],
+        zero: T,
+        bits: impl Fn(T) -> [u32; N],
+    ) -> Result<(), FootCycleCubicSplineRefusalV1> {
+        let reference = bits(values[1]);
+        for &[incoming, value, outgoing] in values.as_chunks::<3>().0 {
+            if bits(value) != reference {
+                return Err(FootCycleCubicSplineRefusalV1::DifferingValues);
+            }
+            if incoming != zero || outgoing != zero {
+                return Err(FootCycleCubicSplineRefusalV1::NonZeroTangent);
             }
         }
-        TrackValues::Quats(values) => {
-            let reference = values[1];
-            for key in 0..track.times.len() {
-                if !same_quat(values[3 * key + 1], reference) {
-                    return Err(FootCycleClipWarpError::UnsupportedCubicSpline {
-                        track_index,
-                        reason: FootCycleCubicSplineRefusalV1::DifferingValues,
-                    });
-                }
-                if values[3 * key] != Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)
-                    || values[3 * key + 2] != Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)
-                {
-                    return Err(FootCycleClipWarpError::UnsupportedCubicSpline {
-                        track_index,
-                        reason: FootCycleCubicSplineRefusalV1::NonZeroTangent,
-                    });
-                }
-            }
-        }
+        Ok(())
     }
-    Ok(())
-}
 
-fn same_vec3(left: Vec3, right: Vec3) -> bool {
-    left.to_array()
-        .into_iter()
-        .zip(right.to_array())
-        .all(|(left, right)| left.to_bits() == right.to_bits())
-}
-
-fn same_quat(left: Quat, right: Quat) -> bool {
-    left.to_array()
-        .into_iter()
-        .zip(right.to_array())
-        .all(|(left, right)| left.to_bits() == right.to_bits())
+    match &track.values {
+        TrackValues::Vec3s(v) => check(v, Vec3::ZERO, |x| x.to_array().map(f32::to_bits)),
+        TrackValues::Quats(v) => check(v, Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), |x| {
+            x.to_array().map(f32::to_bits)
+        }),
+    }
+    .map_err(|reason| FootCycleClipWarpError::UnsupportedCubicSpline {
+        track_index,
+        reason,
+    })
 }
 
 /// Refuse emitted output times that do not strictly increase.

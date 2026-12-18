@@ -832,19 +832,7 @@ pub fn drop_duplicate_loop_endpoint(
         return Ok(None);
     };
     for track in &mut clip.tracks {
-        let values = outcome.removed_keys_per_track
-            * if track.interpolation == Interpolation::CubicSpline {
-                3
-            } else {
-                1
-            };
-        track
-            .times
-            .truncate(track.key_count() - outcome.removed_keys_per_track);
-        match &mut track.values {
-            TrackValues::Vec3s(stored) => stored.truncate(stored.len() - values),
-            TrackValues::Quats(stored) => stored.truncate(stored.len() - values),
-        }
+        track.remove_suffix(outcome.removed_keys_per_track);
     }
     clip.duration_s = outcome.duration_after_s;
     debug_assert!(matches!(analyze_duplicate_loop_endpoint(clip), Ok(None)));
@@ -856,13 +844,7 @@ fn validate_duplicate_endpoint_track(
     track: &Track,
 ) -> Result<(), DuplicateLoopEndpointError> {
     let keys = track.key_count();
-    let expected = keys
-        * if track.interpolation == Interpolation::CubicSpline {
-            3
-        } else {
-            1
-        };
-    if track.values.len() != expected {
+    if track.expected_value_count() != Some(track.values.len()) {
         return Err(DuplicateLoopEndpointError::InvalidValueCount {
             track: index,
             key_count: keys,
@@ -870,22 +852,10 @@ fn validate_duplicate_endpoint_track(
             interpolation: track.interpolation,
         });
     }
-    if !matches!(
-        (track.property, &track.values),
-        (Property::Rotation, TrackValues::Quats(_))
-            | (
-                Property::Translation | Property::Scale,
-                TrackValues::Vec3s(_)
-            )
-    ) {
+    if !track.storage_matches_property() {
         return Err(DuplicateLoopEndpointError::InvalidValueStorage { track: index });
     }
-    if track.times.iter().any(|time| !time.is_finite())
-        || match &track.values {
-            TrackValues::Vec3s(values) => values.iter().any(|value| !value.is_finite()),
-            TrackValues::Quats(values) => values.iter().any(|value| !value.is_finite()),
-        }
-    {
+    if track.times.iter().any(|time| !time.is_finite()) || !track.values.all_finite() {
         return Err(DuplicateLoopEndpointError::NonFinite { track: Some(index) });
     }
     if track.times.windows(2).any(|window| window[1] <= window[0]) {
@@ -989,8 +959,8 @@ pub fn slice(clip: &mut Clip, start_s: f64, end_s: f64, fps: f64) -> Result<(), 
     // keys give us one contiguous range of values per surviving track.
     let mut plans = Vec::with_capacity(clip.tracks.len());
     for (index, track) in clip.tracks.iter().enumerate() {
-        let stride = track
-            .validated_key_stride()
+        track
+            .validate_key_layout()
             .map_err(|reason| format!("cannot slice track {index}: {reason}"))?;
         let keys = slice_range(&track.times, start, end, eps);
         let mut times = track.times[keys.clone()].to_vec();
@@ -999,7 +969,7 @@ pub fn slice(clip: &mut Clip, start_s: f64, end_s: f64, fps: f64) -> Result<(), 
                 "cannot slice track {index}: key times collide at f32 precision"
             ));
         }
-        plans.push((keys.start * stride..keys.end * stride, times));
+        plans.push((track.interpolation.stored_range(keys), times));
     }
     for (track, (range, times)) in clip.tracks.iter_mut().zip(plans) {
         track.times = times;
@@ -1075,43 +1045,30 @@ fn slice_preserves_strict_order() {
 /// Panics if a hand-built track violates the loader invariant that each
 /// key has a corresponding stored value (or cubic-spline triplet).
 pub fn hold_extend(clip: &mut Clip, hold_s: f64) {
+    fn append<T: Copy>(values: &mut Vec<T>, index: usize, cubic: bool, zero: T) {
+        let value = values[index];
+        if cubic {
+            // A flat Hermite hold also clears the old outgoing tangent.
+            values[index + 1] = zero;
+            values.extend_from_slice(&[zero, value, zero]);
+        } else {
+            values.push(value);
+        }
+    }
+
     for track in &mut clip.tracks {
         let Some(&last) = track.times.last() else {
             continue;
         };
-        let key = track.key_count() - 1;
-        track.times.push(last + hold_s as f32);
-        let value_index = track.value_index(key);
+        let end = last + hold_s as f32;
+        let index = track.value_index(track.key_count() - 1);
+        let cubic = track.interpolation == Interpolation::CubicSpline;
+        track.times.push(end);
         match &mut track.values {
-            TrackValues::Vec3s(v) => {
-                let value = v[value_index];
-                match track.interpolation {
-                    Interpolation::CubicSpline => {
-                        // Zero tangents: a flat Hermite hold. Also zero
-                        // the previous key's out-tangent so the hold
-                        // segment stays flat.
-                        v[key * 3 + 2] = glam::Vec3::ZERO;
-                        v.extend_from_slice(&[glam::Vec3::ZERO, value, glam::Vec3::ZERO]);
-                    }
-                    _ => v.push(value),
-                }
-            }
-            TrackValues::Quats(v) => {
-                let value = v[value_index];
-                match track.interpolation {
-                    Interpolation::CubicSpline => {
-                        v[key * 3 + 2] = glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
-                        v.extend_from_slice(&[
-                            glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
-                            value,
-                            glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
-                        ]);
-                    }
-                    _ => v.push(value),
-                }
-            }
+            TrackValues::Vec3s(v) => append(v, index, cubic, Vec3::ZERO),
+            TrackValues::Quats(v) => append(v, index, cubic, Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)),
         }
-        clip.duration_s = clip.duration_s.max((last + hold_s as f32) as f64);
+        clip.duration_s = clip.duration_s.max(f64::from(end));
     }
 }
 
@@ -1531,22 +1488,14 @@ fn validate_gait_sampling_domain(
             ));
         }
         let key_count = track.times.len();
-        let expected_values = if track.interpolation == Interpolation::CubicSpline {
-            key_count.checked_mul(3)
-        } else {
-            Some(key_count)
-        }
-        .ok_or_else(|| {
+        let expected_values = track.expected_value_count().ok_or_else(|| {
             format!(
                 "cannot gait-anchor clip {:?}: track {track_index} value cardinality overflows",
                 clip.name
             )
         })?;
-        let (value_count, storage_matches) = match &track.values {
-            TrackValues::Vec3s(values) => (values.len(), track.property != Property::Rotation),
-            TrackValues::Quats(values) => (values.len(), track.property == Property::Rotation),
-        };
-        if value_count != expected_values || !storage_matches {
+        let value_count = track.values.len();
+        if value_count != expected_values || !track.storage_matches_property() {
             return Err(format!(
                 "cannot gait-anchor clip {:?}: track {track_index} has {key_count} times and \
                  {value_count} values for {:?} {:?}; expected exactly {expected_values} values \
@@ -1554,11 +1503,7 @@ fn validate_gait_sampling_domain(
                 clip.name, track.property, track.interpolation
             ));
         }
-        let finite_values = match &track.values {
-            TrackValues::Vec3s(values) => values.iter().all(|value| value.is_finite()),
-            TrackValues::Quats(values) => values.iter().all(|value| value.is_finite()),
-        };
-        if track.times.iter().any(|time| !time.is_finite()) || !finite_values {
+        if track.times.iter().any(|time| !time.is_finite()) || !track.values.all_finite() {
             return Err(format!(
                 "cannot gait-anchor clip {:?}: non-finite authored trajectory evidence in \
                  track {track_index}; {GAIT_TRAJECTORY_ALTERNATIVES}",
