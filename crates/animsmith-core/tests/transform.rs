@@ -111,50 +111,17 @@ fn circular_delta(a: f64, b: f64) -> f64 {
 #[test]
 fn slice_keeps_window_and_retimes() {
     let (_, mut clip) = open_walk();
-    let original = clip.clone();
-    slice(&mut clip, 0.25, 0.75, FPS);
-    assert!((clip.duration_s - 0.5).abs() < 1e-9);
+    let original = vec3_values(&clip.tracks[0]);
+    slice(&mut clip, 0.25, 0.75, FPS).unwrap();
+
+    // The 32 fps window spans source keys 8..=24. All offsets are exact.
+    assert_eq!(clip.duration_s, 0.5);
     let track = &clip.tracks[0];
-    let orig_track = &original.tracks[0];
-
-    // The window [0.25, 0.75] with a half-frame epsilon at 32 fps keeps
-    // exactly original keys 8..=24 (times 8/32 = 0.25 through 24/32 =
-    // 0.75) — 17 keys — retimed so the first lands at 0 and the last at
-    // the new 0.5 s duration. Both counts are analytic, not re-derived
-    // from the epsilon rule the way the old oracle was.
-    const FIRST: usize = 8; // 8/32 = 0.25
-    const KEPT: usize = 17; // keys 8..=24 inclusive
     assert_eq!(
-        track.key_count(),
-        KEPT,
-        "kept {} keys, want {KEPT}: {:?}",
-        track.key_count(),
-        track.times
+        track.times,
+        (0..=16).map(|i| i as f32 / 32.0).collect::<Vec<_>>()
     );
-    assert_eq!(track.times[0], 0.0);
-    assert!(
-        (track.end_time() - 0.5).abs() < 1e-6,
-        "end {}",
-        track.end_time()
-    );
-
-    // Slice retimes; it never resamples — so every kept key carries its
-    // original value verbatim across the WHOLE window (not just key 0),
-    // at the fps-grid time (FIRST+i)/32 − 0.25.
-    for i in 0..KEPT {
-        assert_eq!(
-            track.key_vec3(i),
-            orig_track.key_vec3(FIRST + i),
-            "key {i} value must equal original key {}",
-            FIRST + i
-        );
-        let want_t = ((FIRST + i) as f32 / FPS as f32 - 0.25).clamp(0.0, 0.5);
-        assert!(
-            (track.times[i] - want_t).abs() < 1e-6,
-            "key {i} time {} != {want_t}",
-            track.times[i]
-        );
-    }
+    assert_eq!(vec3_values(track), original[8..=24]);
 }
 
 #[test]
@@ -1638,135 +1605,112 @@ fn hold_extend_handles_cubic_tracks() {
     assert_eq!(v[v.len() - 1], Vec3::ZERO);
 }
 
-/// #26: keys denser than the fps within the start epsilon must not all
-/// collapse onto t=0, and a key just past the end must clamp into the
-/// window rather than exceed the declared duration.
+fn keyed_translation(bone: BoneId, times: Vec<f32>) -> Track {
+    Track {
+        bone,
+        property: Property::Translation,
+        interpolation: Interpolation::Linear,
+        values: TrackValues::Vec3s((0..times.len()).map(|k| Vec3::X * k as f32).collect()),
+        times,
+    }
+}
+
 #[test]
-fn slice_dedupes_start_boundary_and_clamps_end() {
-    // fps=30 → eps = 1/60 ≈ 0.0167. Three keys fall within [start-eps,
-    // start]; one falls within (end, end+eps].
-    let times: Vec<f32> = vec![0.24, 0.245, 0.25, 0.40, 0.60, 0.75, 0.7575];
-    let values: Vec<Vec3> = (0..times.len())
-        .map(|i| Vec3::new(i as f32, 0.0, 0.0))
+fn slice_copies_complete_keys_and_clamps_both_boundaries() {
+    // #26: retain the last key at the start and the first at the end.
+    let dense = keyed_translation(0, vec![0.24, 0.245, 0.25, 0.40, 0.60, 0.75, 0.7575]);
+    let triplets: Vec<_> = (0..dense.key_count())
+        .flat_map(|k| [-1.0, 0.0, 1.0].map(|y| Vec3::new(k as f32, y, 0.0)))
         .collect();
+    let cubic = Track {
+        bone: 1,
+        interpolation: Interpolation::CubicSpline,
+        values: TrackValues::Vec3s(triplets.clone()),
+        ..dense.clone()
+    };
+    // No exact end key on this track. Keep the lone key just past the end.
+    let tail = Track {
+        interpolation: Interpolation::Step,
+        ..keyed_translation(2, vec![0.30, 0.50, 0.7575])
+    };
     let mut clip = Clip {
         name: "dense".into(),
         duration_s: 1.0,
-        tracks: vec![Track {
-            bone: 0,
-            property: Property::Translation,
-            interpolation: Interpolation::Linear,
-            times,
-            values: TrackValues::Vec3s(values),
-        }],
+        tracks: vec![dense, cubic, tail, keyed_translation(3, vec![0.0, 1.0])],
     };
 
-    slice(&mut clip, 0.25, 0.75, 30.0);
-    let t = &clip.tracks[0];
+    slice(&mut clip, 0.25, 0.75, 30.0).unwrap();
+    assert_eq!(clip.duration_s, 0.5);
+    let [dense, cubic, tail] = &clip.tracks[..] else {
+        panic!("only the track outside the window should be dropped");
+    };
+    assert_eq!(dense.times, [0.0, 0.4 - 0.25, 0.6 - 0.25, 0.5]);
+    assert_eq!(vec3_values(dense), [2., 3., 4., 5.].map(|x| Vec3::X * x));
+    assert_eq!(cubic.times, dense.times);
+    assert_eq!(vec3_values(cubic), triplets[6..18]);
+    assert_eq!(tail.times, [0.3 - 0.25, 0.25, 0.5]);
+    assert_eq!(tail.key_vec3(2), Some(2.0 * Vec3::X));
+}
 
-    assert_eq!(
-        t.times.iter().filter(|&&x| x == 0.0).count(),
-        1,
-        "at most one key at t=0: {:?}",
-        t.times
-    );
-    for w in t.times.windows(2) {
+#[test]
+fn slice_refuses_rounded_collisions_before_changing_any_track() {
+    // These adjacent f32 inputs both round to 1.2 after subtracting 0.3.
+    let mut clip = Clip {
+        name: "collision".into(),
+        duration_s: 2.0,
+        tracks: vec![
+            keyed_translation(0, vec![0.0, 0.5, 1.0]),
+            keyed_translation(1, vec![0.0, 0.3, 1.5, 1.5_f32.next_up(), 2.0]),
+        ],
+    };
+    let before = format!("{clip:?}");
+    // The pair can collide in the interior or land together at the end.
+    // In the latter case, dropping the endpoint would lose an authored key.
+    for end in [2.0, f64::from(1.5_f32.next_up())] {
+        let error = slice(&mut clip, 0.3, end, 30.0).unwrap_err();
         assert!(
-            w[1] > w[0],
-            "times must be strictly increasing: {:?}",
-            t.times
+            error.contains("track 1") && error.contains("collide"),
+            "{error}"
         );
+        assert_eq!(format!("{clip:?}"), before);
     }
+
+    // Shifting the pair one representable step higher leaves both distinguishable.
+    let times = &mut clip.tracks[1].times;
+    times[2] = times[3];
+    times[3] = times[3].next_up();
+    slice(&mut clip, 0.3, 2.0, 30.0).unwrap();
+    assert_eq!(clip.tracks[1].times, [0.0, 1.2, 1.2000003, 1.7]);
+}
+
+#[test]
+fn slice_rejects_invalid_windows_and_tracks() {
+    let (_, mut clip) = open_walk();
+    for (start, end, fps) in [
+        (0.0, 0.5, 0.0),
+        (0.0, 0.5, f64::NAN),
+        (0.5, 0.25, FPS),
+        (0.5, 0.5_f64.next_up(), FPS),
+        (0.0, f64::INFINITY, FPS),
+    ] {
+        assert!(slice(&mut clip, start, end, fps).is_err());
+    }
+    clip.tracks[0].times.push(2.0);
     assert!(
-        t.end_time() <= 0.5 + 1e-6,
-        "last key {} exceeds duration 0.5",
-        t.end_time()
-    );
-    assert!((clip.duration_s - 0.5).abs() < 1e-9);
-    // Every surviving key keeps its original value (losslessness): the
-    // boundary keys are the ones closest to the window — 0.25 (value 2)
-    // and 0.75 (value 5) — and the interior keys 0.40/0.60 carry values
-    // 3 and 4 verbatim.
-    assert_eq!(
-        (0..t.key_count())
-            .map(|k| t.key_vec3(k).unwrap().x)
-            .collect::<Vec<_>>(),
-        vec![2.0, 3.0, 4.0, 5.0],
+        slice(&mut clip, 0.0, 0.5, FPS)
+            .unwrap_err()
+            .contains("value_count_mismatch")
     );
 }
 
-/// #26 for CUBICSPLINE: dedup keeps whole tangent triplets aligned with
-/// their (retimed) keys — a per-key stride of 1 would shred them.
 #[test]
-fn slice_dedupes_cubic_keeps_triplets_aligned() {
-    // Two keys inside the start epsilon (0.24, 0.25); values are
-    // triplets [in, value, out] with the value carrying the key index.
-    let times: Vec<f32> = vec![0.24, 0.25, 0.40, 0.60, 0.75];
-    let values: Vec<Vec3> = (0..times.len())
-        .flat_map(|i| {
-            [
-                Vec3::new(i as f32, -1.0, 0.0), // in-tangent
-                Vec3::new(i as f32, 0.0, 0.0),  // value
-                Vec3::new(i as f32, 1.0, 0.0),  // out-tangent
-            ]
-        })
-        .collect();
-    let mut clip = Clip {
-        name: "cubic".into(),
-        duration_s: 1.0,
-        tracks: vec![Track {
-            bone: 0,
-            property: Property::Translation,
-            interpolation: Interpolation::CubicSpline,
-            times,
-            values: TrackValues::Vec3s(values),
-        }],
-    };
-
-    slice(&mut clip, 0.25, 0.75, 30.0);
-    let t = &clip.tracks[0];
-    let TrackValues::Vec3s(v) = &t.values else {
-        unreachable!()
-    };
-    assert_eq!(t.key_count(), 4, "0.24 dropped as a start duplicate");
-    assert_eq!(v.len(), 3 * t.key_count(), "triplets intact");
-    // Surviving original key indices are 1,2,3,4; their triplets must
-    // land verbatim (in/value/out), proving cubic per_key=3 alignment.
-    for (out_key, orig_i) in [1usize, 2, 3, 4].into_iter().enumerate() {
-        assert_eq!(v[out_key * 3], Vec3::new(orig_i as f32, -1.0, 0.0));
-        assert_eq!(v[out_key * 3 + 1], Vec3::new(orig_i as f32, 0.0, 0.0));
-        assert_eq!(v[out_key * 3 + 2], Vec3::new(orig_i as f32, 1.0, 0.0));
-    }
-}
-
-/// #26: the end clamp is load-bearing on its own — a single key just
-/// past `end` (no key exactly at `end`, so the dedup never fires) must
-/// still be pulled back into the window.
-#[test]
-fn slice_clamps_lone_past_end_key() {
-    let times: Vec<f32> = vec![0.30, 0.50, 0.7575];
-    let values: Vec<Vec3> = (0..times.len())
-        .map(|i| Vec3::new(i as f32, 0.0, 0.0))
-        .collect();
-    let mut clip = Clip {
-        name: "past-end".into(),
-        duration_s: 1.0,
-        tracks: vec![Track {
-            bone: 0,
-            property: Property::Translation,
-            interpolation: Interpolation::Linear,
-            times,
-            values: TrackValues::Vec3s(values),
-        }],
-    };
-
-    slice(&mut clip, 0.25, 0.75, 30.0);
-    let t = &clip.tracks[0];
-    assert!(
-        t.end_time() <= 0.5 + 1e-6,
-        "past-end key {} not clamped into the window",
-        t.end_time()
-    );
+fn slice_keeps_a_single_frame_for_assembly() {
+    let (_, mut clip) = open_walk();
+    let held = clip.tracks[0].key_vec3(8);
+    slice(&mut clip, 0.25, 0.25, FPS).unwrap();
+    assert_eq!(clip.duration_s, 0.0);
+    assert_eq!(clip.tracks[0].times, [0.0]);
+    assert_eq!(clip.tracks[0].key_vec3(0), held);
 }
 
 fn cubic_ramp_track(bone: BoneId) -> Track {

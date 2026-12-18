@@ -89,6 +89,26 @@ every maintained report/appendix pair. The check uses only repository-safe
 fixtures; licensed animation packs remain
 outside the repository and CI.
 
+## Optional Kani check for slice retiming
+
+To check the production Rust retiming helper with Kani, run
+
+```console
+$ cargo install --locked kani-verifier --version 0.68.0
+$ cargo kani setup
+$ cargo kani -p animsmith-core --lib --harness slice_preserves_strict_order
+```
+
+The harness checks zero through five retained keys with strictly increasing
+finite `f32` times, any finite `f32` start and any finite nonnegative `f32`
+duration. All retimed keys must lie within the window. The helper must accept
+exactly when every adjacent output pair is strictly increasing. Coverage
+checks exercise both five distinct keys and an interior collision.
+
+This bounded check is separate from `just gates`. The Rust tests exercise
+window selection, copying values and tangents, longer tracks, and what
+happens to the clip and output file on failure.
+
 ## no-default-features
 
 The default CLI build includes FBX support through `ufbx` and the HTML

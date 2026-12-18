@@ -666,39 +666,14 @@ fn valid_sampling_target(skeleton: &Skeleton, clip: &Clip) -> bool {
                 && bone.rest.rotation.length_squared() > 0.0
         })
         && clip.tracks.iter().all(|track| {
-            let Some(expected) = track.key_count().checked_mul(
-                if track.interpolation == Interpolation::CubicSpline {
-                    3
-                } else {
-                    1
-                },
-            ) else {
-                return false;
-            };
             track.bone < skeleton.bones.len()
-                && track.key_count() > 0
-                && track.values.len() == expected
-                && track.times.iter().all(|time| time.is_finite())
-                && track.times.windows(2).all(|pair| pair[0] < pair[1])
-                && matches!(
-                    (track.property, &track.values),
-                    (Property::Rotation, TrackValues::Quats(_))
-                        | (
-                            Property::Translation | Property::Scale,
-                            TrackValues::Vec3s(_)
-                        )
-                )
-                && match &track.values {
-                    TrackValues::Vec3s(values) => values.iter().all(|value| value.is_finite()),
-                    TrackValues::Quats(values) => {
-                        values.iter().enumerate().all(|(index, value)| {
-                            value.is_finite()
-                                && (track.interpolation == Interpolation::CubicSpline
-                                    && index % 3 != 1
-                                    || value.length_squared() > 0.0)
-                        })
-                    }
-                }
+                && crate::model::validate_track_shape(0, track).is_ok()
+                && (track.property != Property::Rotation
+                    || (0..track.key_count()).all(|key| {
+                        track
+                            .key_quat(key)
+                            .is_some_and(|q| q.length_squared() > 0.0)
+                    }))
         })
 }
 
@@ -989,78 +964,96 @@ fn quaternion_key_delta(track: &Track, first: usize, other: usize) -> Option<f32
     Some(2.0 * sin_half_angle.atan2(w.abs()))
 }
 
-/// Keep only the keys inside `[start, end]` seconds (with a half-frame
-/// epsilon at `fps` absorbing float drift from earlier retimings) and
-/// retime them so the window starts at 0. Cubic tangent triplets move
-/// with their keys. The clip duration becomes `end - start`.
+/// Keep keys in `[start_s, end_s]` with a half-frame margin at `fps`.
+/// Retime to start at zero with duration `end_s - start_s`. Copy values
+/// and cubic tangent triplets verbatim. Of keys at a boundary, keep
+/// the last at the start and the first at the end. A single-frame window
+/// keeps the last matching key. Tracks with no matching keys are removed.
 ///
-/// Boundary keys are snapped to the window, not carried past it: keys
-/// within the epsilon of `start` clamp to 0 and keys within it of `end`
-/// clamp to the new duration. When several keys land on a boundary, the
-/// one closest to the original boundary is kept and the rest dropped —
-/// so the output has at most one key at 0 and one at the end, stays
-/// time-monotonic, and round-trips its declared duration.
+/// # Errors
 ///
-/// # Panics
-///
-/// Panics if a hand-built track violates the loader invariant that
-/// `values` contains one value per key for linear/step tracks, or one
-/// tangent-value-tangent triplet per key for cubic-spline tracks.
-pub fn slice(clip: &mut Clip, start_s: f64, end_s: f64, fps: f64) {
-    let eps = (0.5 / fps) as f32;
+/// Invalid windows, frame rates, track timelines or value counts, and
+/// distinct retained keys that round to the same `f32` time are refused.
+/// On error the entire clip is unchanged.
+pub fn slice(clip: &mut Clip, start_s: f64, end_s: f64, fps: f64) -> Result<(), String> {
     let (start, end) = (start_s as f32, end_s as f32);
-    let duration = (end - start).max(0.0);
-    for track in &mut clip.tracks {
-        // (key index, retimed+clamped time), in original key order.
-        let mut kept: Vec<(usize, f32)> = (0..track.key_count())
-            .filter(|&k| track.times[k] >= start - eps && track.times[k] <= end + eps)
-            .map(|k| (k, (track.times[k] - start).clamp(0.0, duration)))
-            .collect();
+    let eps = (0.5 / fps) as f32;
+    if !fps.is_finite() || fps <= 0.0 || !eps.is_finite() {
+        return Err("cannot slice: expected a positive finite fps with a finite half-frame".into());
+    }
+    if !(end - start).is_finite() || (start_s != end_s && start >= end) {
+        return Err("cannot slice: window must be finite and ordered at f32 precision".into());
+    }
 
-        // Drop boundary duplicates: at t=0 keep the last (closest to
-        // `start`); at t=duration keep the first (closest to `end`).
-        // Interior times are already distinct and monotonic.
-        kept.retain({
-            let times: Vec<f32> = kept.iter().map(|&(_, t)| t).collect();
-            let mut i = 0;
-            move |_| {
-                let t = times[i];
-                let keep = if t <= 0.0 {
-                    times.get(i + 1).is_none_or(|&next| next > 0.0)
-                } else if t >= duration {
-                    i == 0 || times[i - 1] < duration
-                } else {
-                    true
-                };
-                i += 1;
-                keep
-            }
-        });
-
-        track.times = kept.iter().map(|&(_, t)| t).collect();
-        let per_key = match track.interpolation {
-            Interpolation::CubicSpline => 3,
-            _ => 1,
-        };
+    // Plan every timeline before committing any of them. Ordered source
+    // keys give us one contiguous range of values per surviving track.
+    let mut plans = Vec::with_capacity(clip.tracks.len());
+    for (index, track) in clip.tracks.iter().enumerate() {
+        let stride = track
+            .validated_key_stride()
+            .map_err(|reason| format!("cannot slice track {index}: {reason}"))?;
+        let keys = slice_range(&track.times, start, end, eps);
+        let mut times = track.times[keys.clone()].to_vec();
+        if !retime_slice(&mut times, start, end - start) {
+            return Err(format!(
+                "cannot slice track {index}: key times collide at f32 precision"
+            ));
+        }
+        plans.push((keys.start * stride..keys.end * stride, times));
+    }
+    for (track, (range, times)) in clip.tracks.iter_mut().zip(plans) {
+        track.times = times;
         match &mut track.values {
-            TrackValues::Vec3s(v) => {
-                let old = std::mem::take(v);
-                *v = kept
-                    .iter()
-                    .flat_map(|&(k, _)| old[k * per_key..(k + 1) * per_key].to_vec())
-                    .collect();
-            }
-            TrackValues::Quats(v) => {
-                let old = std::mem::take(v);
-                *v = kept
-                    .iter()
-                    .flat_map(|&(k, _)| old[k * per_key..(k + 1) * per_key].to_vec())
-                    .collect();
-            }
+            TrackValues::Vec3s(v) => *v = v[range].to_vec(),
+            TrackValues::Quats(v) => *v = v[range].to_vec(),
         }
     }
-    clip.duration_s = (end_s - start_s).max(0.0);
-    clip.tracks.retain(|t| t.key_count() > 0);
+    clip.tracks.retain(|t| !t.times.is_empty());
+    clip.duration_s = end_s - start_s;
+    Ok(())
+}
+
+// Choose boundary keys in source time. Subtracting first can make an
+// interior key indistinguishable from another key, even the endpoint.
+fn slice_range(source: &[f32], start: f32, end: f32, eps: f32) -> std::ops::Range<usize> {
+    let mut keys =
+        source.partition_point(|&t| t < start - eps)..source.partition_point(|&t| t <= end + eps);
+    while keys.len() > 1 && (start == end || source[keys.start + 1] <= start) {
+        keys.start += 1;
+    }
+    while keys.len() > 1 && source[keys.end - 2] >= end {
+        keys.end -= 1;
+    }
+    keys
+}
+
+fn retime_slice(times: &mut [f32], start: f32, duration: f32) -> bool {
+    for t in times.iter_mut() {
+        *t = (*t - start).clamp(0.0, duration);
+    }
+    times.is_sorted_by(|a, b| a < b)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(6)]
+fn slice_preserves_strict_order() {
+    let mut times: [f32; 5] = kani::any();
+    let n: usize = kani::any();
+    kani::assume(n <= times.len());
+    let times = &mut times[..n];
+    kani::assume(times.iter().all(|t| t.is_finite()));
+    kani::assume(times.windows(2).all(|p| p[0] < p[1]));
+    let (start, duration): (f32, f32) = kani::any();
+    kani::assume(start.is_finite() && duration.is_finite() && duration >= 0.0);
+    let accepted = retime_slice(times, start, duration);
+    kani::cover!(accepted && n == 5, "five distinct keys");
+    kani::cover!(
+        !accepted && n == 2 && times[0] > 0.0 && times[1] < duration,
+        "interior collision"
+    );
+    assert!(times.iter().all(|&t| 0.0 <= t && t <= duration));
+    assert_eq!(accepted, times.windows(2).all(|p| p[0] < p[1]));
 }
 
 /// Append one key per track duplicating its final value `hold_s`
