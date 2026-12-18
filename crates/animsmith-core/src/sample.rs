@@ -88,22 +88,22 @@ impl SamplingCost {
         let track_evaluations = frames
             .checked_mul(tracks)
             .ok_or(SamplingError::SizeOverflow)?;
-        let bytes_per_cell = size_of::<Transform>() + size_of::<Mat4>() + size_of::<Quat>();
-        let bytes = pose_cells
-            .checked_mul(bytes_per_cell)
-            .and_then(|poses| {
-                frames
-                    .checked_mul(size_of::<f32>())
-                    .and_then(|times| poses.checked_add(times))
-            })
-            .filter(|&bytes| bytes <= isize::MAX as usize)
-            .ok_or(SamplingError::SizeOverflow)?;
+        let bytes = Self::retained_bytes(frames, pose_cells).ok_or(SamplingError::SizeOverflow)?;
         Ok(Self {
             frames,
             pose_cells,
             track_evaluations,
             bytes,
         })
+    }
+
+    fn retained_bytes(frames: usize, pose_cells: usize) -> Option<usize> {
+        let bytes_per_cell = size_of::<Transform>() + size_of::<Mat4>() + size_of::<Quat>();
+        let poses = pose_cells.checked_mul(bytes_per_cell)?;
+        let times = frames.checked_mul(size_of::<f32>())?;
+        poses
+            .checked_add(times)
+            .filter(|&bytes| bytes <= isize::MAX as usize)
     }
 
     pub(crate) fn checked_add(self, other: Self) -> Result<Self, SamplingError> {
@@ -509,6 +509,9 @@ fn sample_quat(track: &Track, t: f32) -> Quat {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests {
