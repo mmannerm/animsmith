@@ -16,6 +16,9 @@ categories.workspace = true
 default-target = "x86_64-unknown-linux-gnu"
 targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [dependencies]
 animsmith-core = { workspace = true }
 gltf = { workspace = true }

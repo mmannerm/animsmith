@@ -224,6 +224,19 @@ fn default_admits_exactly_256_mib_then_refuses_one_more_decoded_value() {
 }
 
 #[test]
+fn refused_charge_preserves_room_for_a_smaller_array() {
+    let mut budget = DecodedAccessorBudget::new(16);
+    budget.admit::<Vec3>(0, 1, "position").unwrap();
+    let error = budget.admit::<[f32; 2]>(1, 1, "uv").unwrap_err();
+    assert!(matches!(
+        error,
+        LoadError::DecodedAccessorBudget { accessor: 1, location, .. } if location == "uv"
+    ));
+    budget.admit::<u32>(2, 1, "index").unwrap();
+    assert!(budget.admit::<u32>(3, 1, "extra index").is_err());
+}
+
+#[test]
 fn arithmetic_overflow_is_refused_without_allocating() {
     let mut budget = DecodedAccessorBudget::new(usize::MAX);
     assert!(

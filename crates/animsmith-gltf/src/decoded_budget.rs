@@ -37,30 +37,37 @@ impl DecodedAccessorBudget {
         count: usize,
         location: &str,
     ) -> Result<(), LoadError> {
+        self.try_charge::<T>(count).ok_or_else(|| LoadError::DecodedAccessorBudget {
+            accessor,
+            location: location.to_owned(),
+            problem: format!(
+                "requested {count} elements of {} decoded bytes each after {} bytes; limit {} bytes (checked allocation arithmetic)",
+                std::mem::size_of::<T>(),
+                self.bytes,
+                self.max_bytes,
+            ),
+        })
+    }
+
+    /// Commit only a complete, representable charge. Keep failure diagnostics
+    /// outside this allocation-free step so they see the original byte count.
+    fn try_charge<T>(&mut self, count: usize) -> Option<()> {
         // Keep the byte ceiling's derived iteration bound true for every type.
-        const { assert!(std::mem::size_of::<T>() >= 4) };
-        let bytes = count.checked_mul(std::mem::size_of::<T>());
-        let total_bytes = bytes.and_then(|bytes| self.bytes.checked_add(bytes));
-        match (total_bytes, bytes) {
-            (Some(total), Some(bytes))
-                if total <= self.max_bytes && bytes <= isize::MAX as usize =>
-            {
-                self.bytes = total;
-                Ok(())
-            }
-            _ => Err(LoadError::DecodedAccessorBudget {
-                accessor,
-                location: location.to_owned(),
-                problem: format!(
-                    "requested {count} elements of {} decoded bytes each after {} bytes; limit {} bytes (checked allocation arithmetic)",
-                    std::mem::size_of::<T>(),
-                    self.bytes,
-                    self.max_bytes,
-                ),
-            }),
+        const {
+            assert!(std::mem::size_of::<T>() >= 4);
         }
+        let bytes = count.checked_mul(std::mem::size_of::<T>())?;
+        let total = self.bytes.checked_add(bytes)?;
+        if total > self.max_bytes || bytes > isize::MAX as usize {
+            return None;
+        }
+        self.bytes = total;
+        Some(())
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 pub(crate) mod tests;
