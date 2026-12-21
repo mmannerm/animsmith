@@ -192,8 +192,11 @@ each new key from its index using the same division and rounding as gait.
   every positive index below `MAX_SAMPLES` and every `f64` product in the
   error range derived below. The covers reach a product below the first
   frame and both error bounds at the last frame.
+- `rounding_bounds_frame_product` derives that input range for a model of
+  all supported assembly rates. Four direct checks exercise the original
+  Rust operations for selected rate families.
 
-Run all six harnesses with `cargo kani -p animsmith-core --lib`.
+Run all eleven harnesses with `cargo kani -p animsmith-core --lib`.
 The range and pair arguments rely on the Rust loop visiting each index
 in order. Rust tests exercise grid selection, budget accounting across
 clips, buffer writes, flat cubic poses, atomic refusal and the published
@@ -202,8 +205,8 @@ assembly after gait alignment.
 ### Why the frame count round-trips
 
 A million keys include frame zero, so the positive indices are
-`1 <= n <= 999999`. Use the same stored assembly rate `0 < r <= 1000`
-for both directions. If `t = (n as f64 / r) as f32` is finite and gait
+`1 <= n <= 999999`. Use the same stored assembly rate `0 < fps <= 1000`
+for both directions. If `t = (n as f64 / fps) as f32` is finite and gait
 receives `f64::from(t)` as the duration, it recovers exactly `n` intervals.
 
 With IEEE round-to-nearest, the relative error in the normal range is
@@ -211,12 +214,13 @@ at most `2^-p` for `p` significand bits. In the range `[2^k, 2^(k+1))`,
 half the spacing is `2^(k-p)`, and the value is at least `2^k`.
 The index converts exactly. The quotient is at least 0.001 before
 rounding, so a finite timestamp is well above the subnormal range.
+Finiteness also rules out overflow of the division and cast.
 The division contributes at most `u = 2^-53` relative error and
 the cast at most `v = 2^-24`. Widening the timestamp back to `f64` is
-exact. Multiplication by `r` brings the value back near `n`, safely in
+exact. Multiplication by `fps` brings the value back near `n`, safely in
 the normal range, and adds at most another `u` of relative error.
 
-For the rounded product `x = f64::from(t) * r`, these bounds give
+For the rounded product `x = f64::from(t) * fps`, these bounds give
 
 ```text
 (1 - u)^2 (1 - v) <= x / n <= (1 + u)^2 (1 + v)
@@ -228,20 +232,52 @@ let `e = f32::EPSILON = 2^-23`. The relative error above is less than
 `e`, so `|x - n| <= n * e`. Since `x >= n * (1 - e)`, this also fits
 gait's tolerance of `4 * e * max(1, x)`.
 
-Kani assumes only the index range and this wider product range
-`[n - n * e, n + n * e]`. Both endpoints are exact in `f64` because
-they need at most 43 significant bits. Even this wider margin is below
-0.12 frame. For positive inputs the decoder uses only their product.
-Multiplication by one feeds it the symbolic product unchanged. The
-argument above supplies the bound on the original operations. The Rust
-regression exercises those operations together at 30000/1001 fps across
-the full grid.
+The two Kani proofs meet at this wider interval. For positive inputs
+`FrameGrid::intervals` depends only on the rounded product.
+`bounded_products_recover_frame_count` supplies it unchanged by multiplying
+by one. The endpoints `n ± n * e` are exact in `f64` (at most 43 significant
+bits), and the margin stays below 0.12 frame.
 
-Frame zero alone gives no positive duration. Very small rates can overflow
-`f32`, in which case the hold refuses. The assembly rate limit matters
-because the Rust API also permits higher rates that can produce subnormal
-timestamps. A mixed clip can still have a different duration, and gait
-checks the authored keys and sample budgets separately.
+### How Kani checks the error bound
+
+[`rounding_bounds_frame_product`](crates/animsmith-core/src/transform/frame_grid/round_trip.rs)
+asserts both the 0.06-frame limit and the decoder's input interval. Its
+model uses the actual `f32` cast and integer arithmetic for the two
+binary64 operations. Connecting those operations to Rust's division
+and multiplication relies on the following IEEE round-to-nearest argument.
+
+1. Write `fps = r * 2^(a - 52)` with a 53-bit integer significand `r`.
+   Rates below `2^-128` already overflow `f32` at frame one. For the rest,
+   take `k = floor(log2(n))` and subtract one from `k - a` if the normalized
+   significand of `n` is smaller than `r`. Call this adjustment `b` (0 or 1).
+   The quotient exponent is `k - a - b`. If it exceeds 127, storage overflows.
+2. With `s = 104 - k + b` and `d = n * 2^s`, Kani checks
+   `r * 2^52 <= d < r * 2^53`. The exact quotient is
+   `(d/r) * 2^(k - a - b - 52)`. Integer division gives `d = q*r + rem`.
+   Kani varies the 53-bit quotient and every remainder below `r`
+   independently. This includes the true pair and avoids symbolic division.
+3. Compare `2*rem` with `r`, breaking ties toward even, to round the quotient
+   to `f64`. Cast to `f32`. For a finite result, express the stored time as
+   an integer `units` in steps of `2^(k - a - b - 52)`.
+4. For the true pair the exact product scaled by `2^s` is
+   `units*r = d + (units - q)*r - rem`. Kani checks the right side for
+   **every** pair. Rounding this integer to `f64` and scaling back by
+   `2^-s` rounds the product once because the scaling is exact.
+
+Kani has not proved the model equivalent to the Rust operations for every
+rate. The four `round_trip_*_fps_family` harnesses run both production
+methods directly with the significands of 24, 25, 30 and 32 fps and every
+normal binary exponent from -1022 through 9. For these 4,128 rates Kani
+also verifies that storage overflows exactly when `n >= fps * 2^128`.
+Other rates can round up to infinity just below that threshold.
+The Rust regression exercises every positive index at 30000/1001 fps,
+outside those four families.
+
+Frame zero alone gives no positive duration. A hold refuses a nonfinite
+timestamp. The assembly rate limit matters because the Rust API also permits
+higher rates that can produce subnormal times. A clip's duration can exceed
+its last grid endpoint. Gait checks the duration, authored keys and sample
+budgets separately.
 
 ## no-default-features
 

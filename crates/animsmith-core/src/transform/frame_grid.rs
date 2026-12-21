@@ -64,6 +64,9 @@ pub(super) fn advancing_time(previous: f32, candidate: f32) -> Option<f32> {
 }
 
 #[cfg(kani)]
+mod round_trip;
+
+#[cfg(kani)]
 #[kani::proof]
 fn hold_span_covers_every_frame() {
     let (len, frames, generated, limit, j): (usize, u32, usize, usize, u32) = kani::any();
