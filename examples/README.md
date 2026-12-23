@@ -151,7 +151,7 @@ also fail on warnings):
 
 ```yaml
 # .github/workflows/animate.yml
-- run: cargo install animsmith --no-default-features
+- run: cargo install animsmith --locked --no-default-features
 - run: animsmith lint --deny-warnings clips/*.glb
 ```
 

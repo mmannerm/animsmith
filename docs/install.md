@@ -20,17 +20,19 @@ Put the `animsmith` binary somewhere on your `PATH`.
 
 ## Cargo
 
-With a Rust toolchain installed:
+Use `--locked` to build with the dependency versions tested for the release.
+This also works on older Cargo versions that resolve dependencies afresh by
+default.
 
 ```console
-$ cargo install animsmith
+$ cargo install animsmith --locked
 ```
 
 The default build includes FBX input and HTML reports. For a pure-Rust,
 glTF-only binary with no C build step:
 
 ```console
-$ cargo install animsmith --no-default-features
+$ cargo install animsmith --locked --no-default-features
 ```
 
 That build omits `report`, `convert`, and `assemble`; everything else works.
