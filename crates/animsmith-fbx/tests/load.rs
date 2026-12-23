@@ -2186,7 +2186,7 @@ fn authored_face_and_edge_payloads_are_independently_unsupported() {
 			Name: "smoothing"
 			MappingInformationType: "ByPolygon"
 			ReferenceInformationType: "Direct"
-			Smoothing: *1 { a: 1 }
+			Smoothing: *1 { a: 5 }
 		}
 "#,
         ),
@@ -2356,7 +2356,11 @@ fn authored_face_and_edge_payloads_are_independently_unsupported() {
         .expect("inspect the independently authored ufbx mesh field");
         let mesh = &parsed.meshes[0];
         match label {
-            "face-smoothing" => assert!(!mesh.face_smoothing.is_empty()),
+            "face-smoothing" => {
+                // The legacy boolean collapses distinct smoothing groups.
+                assert_eq!(mesh.face_smoothing.as_ref(), &[true]);
+                assert_eq!(mesh.face_smoothing_mask.as_ref(), &[5]);
+            }
             "face-hole" => assert!(!mesh.face_hole.is_empty()),
             "edge-visibility" => assert!(!mesh.edge_visibility.is_empty()),
             "edge-smoothing" => assert!(!mesh.edge_smoothing.is_empty()),
