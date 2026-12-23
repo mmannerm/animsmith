@@ -1,16 +1,15 @@
 # Dependabot keeps dependencies and pinned Action versions current with
 # weekly PRs. Cargo covers the main workspace and the detached
-# nightly-only fuzz crate (its own workspace); github-actions covers the
-# workflow files under .github/workflows.
+# nightly-only fuzz crate (its own workspace). The pip group covers the
+# validator dependencies and github-actions covers the workflows.
 #
-# Grouping: root-Cargo minor/patch bumps, all fuzz-crate bumps, and all
-# Action bumps each collapse into one PR per ecosystem. Root-Cargo MAJOR
-# bumps are deliberately left ungrouped so each breaking upgrade gets its
-# own reviewable PR.
+# Grouping: root-Cargo minor/patch bumps, fuzz-crate bumps, Python
+# validator updates and Action bumps each get a separate grouped PR.
+# Each major version bump in the root workspace gets its own PR.
 #
 # Commit prefixes map to the Conventional Commit types enforced by
 # lint-pr.yml: `build(deps)` for library dependencies and `ci(deps)` for
-# Action bumps. `include: scope` is what makes Dependabot append the
+# Python and Action bumps. `include: scope` is what makes Dependabot append the
 # `(deps)` / `(deps-dev)` scope to the prefix; without it the prefix
 # alone (`build:` / `ci:`) would ship, which lint accepts but under-states
 # the config's intent.
@@ -42,6 +41,18 @@ updates:
       include: scope
     groups:
       fuzz-cargo:
+        patterns:
+          - "*"
+
+  - package-ecosystem: pip
+    directory: "/.github"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      validator-python:
         patterns:
           - "*"
 

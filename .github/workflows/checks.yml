@@ -61,7 +61,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.x"
+          python-version: "3.15"
       - name: Install animation-pack validator dependencies
         run: >-
           python -m pip install --disable-pip-version-check --require-hashes
@@ -140,7 +140,7 @@ jobs:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.x"
+          python-version: "3.15"
       - name: Install animation-pack validator dependencies
         run: >-
           python -m pip install --disable-pip-version-check --require-hashes
