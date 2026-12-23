@@ -7,8 +7,8 @@ use animsmith_core::model::*;
 use animsmith_core::profile::{ResolvedRoles, Role};
 use animsmith_core::transform::{
     FrameHolds, GAIT_ANCHOR_MAX_HORIZONTAL_ACCUMULATION_M, GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES,
-    GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG, GaitTrajectoryPolicy, align_gait_anchor, hold_extend,
-    slice,
+    GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG, GaitAlignOutcome, GaitTrajectoryPolicy,
+    align_gait_anchor, hold_extend, slice,
 };
 use glam::{Quat, Vec3};
 use std::f64::consts::TAU;
@@ -69,6 +69,22 @@ fn roles(skel: &Skeleton) -> ResolvedRoles {
     )
 }
 
+fn align_in_place(skel: &Skeleton, clip: &mut Clip, fps: f64) -> Result<GaitAlignOutcome, String> {
+    align_gait_anchor(skel, clip, &roles(skel), fps, GaitTrajectoryPolicy::InPlace)
+}
+
+#[track_caller]
+fn assert_atomic_refusal(skel: &Skeleton, clip: &mut Clip, fps: f64) -> String {
+    let before = format!("{clip:?}");
+    let error = align_in_place(skel, clip, fps).unwrap_err();
+    assert_eq!(
+        format!("{clip:?}"),
+        before,
+        "refusal must not rewrite the clip"
+    );
+    error
+}
+
 fn open_loop_foot_track_at_fps(bone: BoneId, rest: Vec3, sign: f32, fps: f64) -> Track {
     let times: Vec<f32> = (0..KEYS).map(|k| (k as f64 / fps) as f32).collect();
     let values: Vec<Vec3> = (0..KEYS)
@@ -117,14 +133,7 @@ fn seconds_hold_preserves_a_previously_exact_endpoint() {
     // Adding in f64 to the rounded frame 12 puts frame 13 one f32 step late.
     hold_extend(&mut clip, 1.0 / fps).unwrap();
     assert_eq!(clip.tracks[0].end_time(), (13.0 / fps) as f32);
-    align_gait_anchor(
-        &skel,
-        &mut clip,
-        &roles(&skel),
-        fps,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .expect("the exact one-frame hold must remain admissible");
+    align_in_place(&skel, &mut clip, fps).expect("the exact one-frame hold must remain admissible");
 }
 
 #[test]
@@ -150,14 +159,7 @@ fn frame_holds_supply_the_complete_grid_to_gait() {
                 values.resize(expected.len(), *values.last().unwrap());
                 assert_eq!(vec3_values(track), values);
             }
-            align_gait_anchor(
-                &skel,
-                &mut clip,
-                &roles(&skel),
-                fps,
-                GaitTrajectoryPolicy::InPlace,
-            )
-            .unwrap();
+            align_in_place(&skel, &mut clip, fps).unwrap();
         }
     }
 }
@@ -165,11 +167,9 @@ fn frame_holds_supply_the_complete_grid_to_gait() {
 #[test]
 fn gait_anchor_rotation_moves_phase_to_zero_losslessly() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     let original = clip.clone();
 
-    let outcome = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .expect("aligns");
+    let outcome = align_in_place(&skel, &mut clip, FPS).expect("aligns");
     // The synthetic L−R foot-height signal is 2A·sin(2πk/32): its
     // fundamental trough sits at key 24 (a quarter cycle before the
     // wrap) — phase 0.75.
@@ -226,17 +226,10 @@ fn gait_anchor_rotation_moves_phase_to_zero_losslessly() {
 fn gait_anchor_permutes_authored_values_and_samples_authored_times_at_30_fps() {
     const NON_BINARY_FPS: f64 = 30.0;
     let (skel, mut clip) = open_walk_at_fps(NON_BINARY_FPS);
-    let roles = roles(&skel);
     let original = clip.clone();
 
-    let outcome = align_gait_anchor(
-        &skel,
-        &mut clip,
-        &roles,
-        NON_BINARY_FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .expect("30 fps authored grid remains lossless");
+    let outcome = align_in_place(&skel, &mut clip, NON_BINARY_FPS)
+        .expect("30 fps authored grid remains lossless");
     let shift = ((outcome.phase_before * KEYS as f64).round() as i64
         + i64::from(outcome.frame_offset))
     .rem_euclid(KEYS as i64) as usize;
@@ -265,14 +258,7 @@ fn gait_anchor_permutes_authored_values_and_samples_authored_times_at_30_fps() {
             .collect(),
         values: TrackValues::Quats(rotations),
     });
-    let error = align_gait_anchor(
-        &skel,
-        &mut undefined_forward,
-        &roles,
-        NON_BINARY_FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let error = align_in_place(&skel, &mut undefined_forward, NON_BINARY_FPS).unwrap_err();
     assert!(
         error.contains(
             "no finite horizontal projection for its selected local +Z heading basis at sample 5"
@@ -284,7 +270,6 @@ fn gait_anchor_permutes_authored_values_and_samples_authored_times_at_30_fps() {
 #[test]
 fn gait_anchor_refuses_stationary_clips() {
     let skel = skeleton();
-    let roles = roles(&skel);
     let mut clip = Clip {
         name: "idle".into(),
         duration_s: 1.0,
@@ -296,8 +281,7 @@ fn gait_anchor_refuses_stationary_clips() {
             values: TrackValues::Vec3s(vec![Vec3::new(0.1, -1.0, 0.0); 8]),
         }],
     };
-    let err = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let err = align_in_place(&skel, &mut clip, FPS).unwrap_err();
     assert!(err.contains("stride anchor"), "got: {err}");
 }
 
@@ -345,9 +329,8 @@ fn vertical_basis_root_yaw(values: impl IntoIterator<Item = f32>) -> Track {
 fn gait_anchor_accepts_in_place_motion_when_local_z_is_vertical() {
     let (mut skel, mut clip) = open_walk();
     skel.bones[0].rest.rotation = vertical_local_forward_basis();
-    let roles = roles(&skel);
 
-    align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
+    align_in_place(&skel, &mut clip, FPS)
         .expect("a fixed horizontal alternative-axis witness admits the vertical-+Z source basis");
 }
 
@@ -366,11 +349,7 @@ fn gait_anchor_vertical_z_tie_selects_y_once_and_never_falls_back_to_x() {
         times: (0..KEYS).map(|key| key as f32 / FPS as f32).collect(),
         values: TrackValues::Quats(rotations),
     });
-    let roles = roles(&skel);
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(
         error.contains(
@@ -378,7 +357,6 @@ fn gait_anchor_vertical_z_tie_selects_y_once_and_never_falls_back_to_x() {
         ),
         "got: {error}"
     );
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
@@ -397,11 +375,7 @@ fn gait_anchor_selects_the_genuinely_longest_x_projection() {
         times: (0..KEYS).map(|key| key as f32 / FPS as f32).collect(),
         values: TrackValues::Quats(rotations),
     });
-    let roles = roles(&skel);
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(
         error.contains(
@@ -409,7 +383,6 @@ fn gait_anchor_selects_the_genuinely_longest_x_projection() {
         ),
         "got: {error}"
     );
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
@@ -430,13 +403,9 @@ fn gait_anchor_x_basis_measures_accumulated_yaw() {
                 .collect(),
         ),
     });
-    let roles = roles(&skel);
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("yaw 90.000 deg"), "got: {error}");
 }
 
@@ -444,26 +413,13 @@ fn gait_anchor_x_basis_measures_accumulated_yaw() {
 fn gait_anchor_vertical_basis_still_refuses_translation_and_yaw() {
     let (mut skel, base) = open_walk();
     skel.bones[0].rest.rotation = vertical_local_forward_basis();
-    let roles = roles(&skel);
 
     let mut translation = base.clone();
     translation.tracks.push(root_translation(
         (0..KEYS).map(|key| Vec3::new(key as f32 * 0.1, 1.0, 0.0)),
     ));
-    let translation_before = format!("{translation:?}");
-    let translation_error = align_gait_anchor(
-        &skel,
-        &mut translation,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
-    assert_gait_refusal_is_located_and_atomic(
-        &translation,
-        &translation_before,
-        &translation_error,
-    );
+    let translation_error = assert_atomic_refusal(&skel, &mut translation, FPS);
+    assert_gait_refusal_is_located(&translation, &translation_error);
     assert!(
         translation_error.contains("horizontal translation 3.1000 m"),
         "got: {translation_error}"
@@ -474,10 +430,8 @@ fn gait_anchor_vertical_basis_still_refuses_translation_and_yaw() {
         .push(vertical_basis_root_yaw((0..KEYS).map(|key| {
             key as f32 * std::f32::consts::FRAC_PI_2 / (KEYS - 1) as f32
         })));
-    let yaw_before = format!("{yaw:?}");
-    let yaw_error =
-        align_gait_anchor(&skel, &mut yaw, &roles, FPS, GaitTrajectoryPolicy::InPlace).unwrap_err();
-    assert_gait_refusal_is_located_and_atomic(&yaw, &yaw_before, &yaw_error);
+    let yaw_error = assert_atomic_refusal(&skel, &mut yaw, FPS);
+    assert_gait_refusal_is_located(&yaw, &yaw_error);
     assert!(yaw_error.contains("yaw 90.000 deg"), "got: {yaw_error}");
 
     let mut nonfinite = base.clone();
@@ -490,15 +444,7 @@ fn gait_anchor_vertical_basis_still_refuses_translation_and_yaw() {
         times: (0..KEYS).map(|key| key as f32 / FPS as f32).collect(),
         values: TrackValues::Quats(rotations),
     });
-    let nonfinite_before = format!("{nonfinite:?}");
-    let nonfinite_error = align_gait_anchor(
-        &skel,
-        &mut nonfinite,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let nonfinite_error = assert_atomic_refusal(&skel, &mut nonfinite, FPS);
     assert!(
         nonfinite_error.contains("clip \"walk\""),
         "got: {nonfinite_error}"
@@ -511,7 +457,6 @@ fn gait_anchor_vertical_basis_still_refuses_translation_and_yaw() {
         nonfinite_error.contains("trajectory-preserving operation"),
         "got: {nonfinite_error}"
     );
-    assert_eq!(format!("{nonfinite:?}"), nonfinite_before);
 
     let mut mixed = base;
     mixed.tracks.push(root_translation(
@@ -520,21 +465,14 @@ fn gait_anchor_vertical_basis_still_refuses_translation_and_yaw() {
     mixed.tracks.push(vertical_basis_root_yaw(
         (0..KEYS).map(|key| key as f32 * std::f32::consts::FRAC_PI_2 / (KEYS - 1) as f32),
     ));
-    let mixed_before = format!("{mixed:?}");
-    let mixed_error = align_gait_anchor(
-        &skel,
-        &mut mixed,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
-    assert_gait_refusal_is_located_and_atomic(&mixed, &mixed_before, &mixed_error);
+    let mixed_error = assert_atomic_refusal(&skel, &mut mixed, FPS);
+    assert_gait_refusal_is_located(&mixed, &mixed_error);
     assert!(mixed_error.contains("1.5500 m"), "got: {mixed_error}");
     assert!(mixed_error.contains("yaw 90.000 deg"), "got: {mixed_error}");
 }
 
-fn assert_gait_refusal_is_located_and_atomic(clip: &Clip, before: &str, error: &str) {
+#[track_caller]
+fn assert_gait_refusal_is_located(clip: &Clip, error: &str) {
     assert!(
         error.contains(&format!("clip {:?}", clip.name)),
         "got: {error}"
@@ -551,27 +489,18 @@ fn assert_gait_refusal_is_located_and_atomic(clip: &Clip, before: &str, error: &
         error.contains("trajectory-preserving operation"),
         "got: {error}"
     );
-    assert_eq!(
-        format!("{clip:?}"),
-        before,
-        "refusal must not rewrite the clip"
-    );
 }
 
 #[test]
 fn gait_anchor_refuses_accumulating_root_translation() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "walk_root_motion".into();
     clip.tracks.push(root_translation(
         (0..KEYS).map(|key| Vec3::new(key as f32 * 0.1, 1.0, 0.0)),
     ));
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("3.1000 m"), "got: {error}");
     assert!(error.contains("yaw 0.000 deg"), "got: {error}");
 }
@@ -579,17 +508,13 @@ fn gait_anchor_refuses_accumulating_root_translation() {
 #[test]
 fn gait_anchor_refuses_accumulating_root_yaw_without_horizontal_speed() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "turn_root_motion".into();
     clip.tracks.push(root_yaw(
         (0..KEYS).map(|key| key as f32 * std::f32::consts::FRAC_PI_2 / (KEYS - 1) as f32),
     ));
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("translation 0.0000 m"), "got: {error}");
     assert!(error.contains("yaw 90.000 deg"), "got: {error}");
 }
@@ -599,7 +524,6 @@ fn gait_anchor_refuses_a_full_turn_even_when_endpoint_heading_aliases_start() {
     const WINDING_FRAMES: usize = 5;
     const WINDING_FPS: f64 = 1.0;
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "full_turn_root_motion".into();
     clip.duration_s = (WINDING_FRAMES - 1) as f64;
     for track in &mut clip.tracks {
@@ -620,18 +544,9 @@ fn gait_anchor_refuses_a_full_turn_even_when_endpoint_heading_aliases_start() {
                 .collect(),
         ),
     });
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, WINDING_FPS);
 
-    let error = align_gait_anchor(
-        &skel,
-        &mut clip,
-        &roles,
-        WINDING_FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("translation 0.0000 m"), "got: {error}");
     assert!(error.contains("yaw 360.000 deg"), "got: {error}");
 }
@@ -639,7 +554,6 @@ fn gait_anchor_refuses_a_full_turn_even_when_endpoint_heading_aliases_start() {
 #[test]
 fn gait_anchor_refuses_mixed_root_translation_and_yaw() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "arc_root_motion".into();
     clip.tracks.push(root_translation(
         (0..KEYS).map(|key| Vec3::new(0.0, 1.0, key as f32 * 0.05)),
@@ -647,12 +561,9 @@ fn gait_anchor_refuses_mixed_root_translation_and_yaw() {
     clip.tracks.push(root_yaw(
         (0..KEYS).map(|key| key as f32 * std::f32::consts::FRAC_PI_2 / (KEYS - 1) as f32),
     ));
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("1.5500 m"), "got: {error}");
     assert!(error.contains("yaw 90.000 deg"), "got: {error}");
 }
@@ -660,7 +571,6 @@ fn gait_anchor_refuses_mixed_root_translation_and_yaw() {
 #[test]
 fn gait_anchor_refuses_abrupt_boundary_translation_and_yaw() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "boundary_jump".into();
     clip.tracks.push(root_translation((0..KEYS).map(|key| {
         if key == 0 {
@@ -672,12 +582,9 @@ fn gait_anchor_refuses_abrupt_boundary_translation_and_yaw() {
     clip.tracks.push(root_yaw(
         (0..KEYS).map(|key| if key == 0 { 0.0 } else { std::f32::consts::PI }),
     ));
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("translation 3.0000 m"), "got: {error}");
     assert!(error.contains("yaw 180.000 deg"), "got: {error}");
 }
@@ -685,7 +592,6 @@ fn gait_anchor_refuses_abrupt_boundary_translation_and_yaw() {
 #[test]
 fn gait_anchor_refuses_abrupt_final_boundary_translation_and_yaw() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "final_boundary_jump".into();
     clip.tracks.push(root_translation((0..KEYS).map(|key| {
         if key + 1 == KEYS {
@@ -701,12 +607,9 @@ fn gait_anchor_refuses_abrupt_final_boundary_translation_and_yaw() {
             0.0
         }
     })));
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("translation 3.0000 m"), "got: {error}");
     assert!(error.contains("yaw 180.000 deg"), "got: {error}");
 }
@@ -714,7 +617,6 @@ fn gait_anchor_refuses_abrupt_final_boundary_translation_and_yaw() {
 #[test]
 fn gait_anchor_accepts_cyclic_root_translation_and_yaw() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.tracks.push(root_translation((0..KEYS).map(|key| {
         let theta = std::f32::consts::TAU * key as f32 / KEYS as f32;
         Vec3::new(0.05 * theta.sin(), 1.0, 0.05 * theta.cos())
@@ -724,8 +626,7 @@ fn gait_anchor_accepts_cyclic_root_translation_and_yaw() {
         0.08 * theta.sin()
     })));
 
-    align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .expect("cyclic root/pelvis motion is safe to rotate");
+    align_in_place(&skel, &mut clip, FPS).expect("cyclic root/pelvis motion is safe to rotate");
 }
 
 fn linear_root_translation_with_accumulation(accumulation_m: f64) -> Track {
@@ -741,7 +642,6 @@ fn linear_root_yaw_with_accumulation(accumulation_deg: f64) -> Track {
 #[test]
 fn gait_anchor_policy_pins_translation_and_yaw_caps() {
     let (skel, base) = open_walk();
-    let roles = roles(&skel);
 
     let mut inside = base.clone();
     inside
@@ -752,14 +652,8 @@ fn gait_anchor_policy_pins_translation_and_yaw_caps() {
     inside.tracks.push(linear_root_yaw_with_accumulation(
         GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG * 0.99,
     ));
-    align_gait_anchor(
-        &skel,
-        &mut inside,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .expect("facts immediately inside both fixed caps are admitted");
+    align_in_place(&skel, &mut inside, FPS)
+        .expect("facts immediately inside both fixed caps are admitted");
 
     let mut at_cap = base.clone();
     at_cap.tracks.push(root_translation((0..KEYS).map(|key| {
@@ -780,14 +674,8 @@ fn gait_anchor_policy_pins_translation_and_yaw_caps() {
             0.0
         }
     })));
-    align_gait_anchor(
-        &skel,
-        &mut at_cap,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .expect("facts exactly at both inclusive fixed caps are admitted");
+    align_in_place(&skel, &mut at_cap, FPS)
+        .expect("facts exactly at both inclusive fixed caps are admitted");
 
     let mut translation_outside = base.clone();
     translation_outside
@@ -795,14 +683,7 @@ fn gait_anchor_policy_pins_translation_and_yaw_caps() {
         .push(linear_root_translation_with_accumulation(
             GAIT_ANCHOR_MAX_HORIZONTAL_ACCUMULATION_M * 1.01,
         ));
-    let translation_error = align_gait_anchor(
-        &skel,
-        &mut translation_outside,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let translation_error = align_in_place(&skel, &mut translation_outside, FPS).unwrap_err();
     assert!(
         translation_error.contains("horizontal translation 0.0101 m"),
         "got: {translation_error}"
@@ -820,14 +701,7 @@ fn gait_anchor_policy_pins_translation_and_yaw_caps() {
     yaw_outside.tracks.push(linear_root_yaw_with_accumulation(
         GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG * 1.000_01,
     ));
-    let yaw_error = align_gait_anchor(
-        &skel,
-        &mut yaw_outside,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let yaw_error = align_in_place(&skel, &mut yaw_outside, FPS).unwrap_err();
     assert!(yaw_error.contains("and yaw "), "got: {yaw_error}");
     assert!(yaw_error.contains("cap 0.0100 m"), "got: {yaw_error}");
     assert!(yaw_error.contains("cap 1.000 deg"), "got: {yaw_error}");
@@ -888,28 +762,13 @@ fn long_walk_with_distributed_yaw(accumulation_deg: f64) -> (Skeleton, Clip) {
 fn gait_anchor_long_grid_yaw_cap_is_stable_and_minimally_above_refuses() {
     const LONG_FPS: f64 = 100_000.0;
     let (skel, mut at_cap) = long_walk_with_distributed_yaw(GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG);
-    let resolved_roles = roles(&skel);
-    align_gait_anchor(
-        &skel,
-        &mut at_cap,
-        &resolved_roles,
-        LONG_FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .expect("100,000 distributed yaw steps at the exact inclusive cap are admitted");
+    align_in_place(&skel, &mut at_cap, LONG_FPS)
+        .expect("100,000 distributed yaw steps at the exact inclusive cap are admitted");
 
     let (skel, mut above) =
         long_walk_with_distributed_yaw(GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG * 1.000_01);
-    let resolved_roles = roles(&skel);
     let last_before = above.tracks[2].key_quat(100_000);
-    let error = align_gait_anchor(
-        &skel,
-        &mut above,
-        &resolved_roles,
-        LONG_FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let error = align_in_place(&skel, &mut above, LONG_FPS).unwrap_err();
     assert!(error.contains("and yaw "), "got: {error}");
     assert!(error.contains("cap 1.000 deg"), "got: {error}");
     assert_eq!(above.tracks[2].key_quat(100_000), last_before);
@@ -959,11 +818,7 @@ fn gait_anchor_fails_closed_on_out_of_range_selected_role() {
 fn gait_anchor_fails_closed_on_out_of_range_ancestor() {
     let (mut skel, mut clip) = open_walk();
     skel.bones[0].parent = Some(99);
-    let roles = roles(&skel);
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(error.contains("pelvis"), "got: {error}");
     assert!(
@@ -971,29 +826,22 @@ fn gait_anchor_fails_closed_on_out_of_range_ancestor() {
         "got: {error}"
     );
     assert!(error.contains("evidence is missing"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_cyclic_ancestor_chain() {
     let (mut skel, mut clip) = open_walk();
     skel.bones[0].parent = Some(0);
-    let roles = roles(&skel);
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(error.contains("pelvis"), "got: {error}");
     assert!(error.contains("cyclic ancestor chain"), "got: {error}");
     assert!(error.contains("evidence is missing"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_non_finite_root_evidence() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.tracks.push(root_translation((0..KEYS).map(|key| {
         if key == KEYS / 2 {
             Vec3::new(f32::NAN, 1.0, 0.0)
@@ -1001,23 +849,18 @@ fn gait_anchor_fails_closed_on_non_finite_root_evidence() {
             Vec3::new(0.0, 1.0, 0.0)
         }
     })));
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(error.contains("walk"), "got: {error}");
     assert!(
         error.contains("non-finite authored trajectory evidence"),
         "got: {error}"
     );
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_non_finite_authored_interval_between_samples() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "hidden_nan".into();
     clip.tracks.push(Track {
         bone: 0,
@@ -1031,10 +874,7 @@ fn gait_anchor_fails_closed_on_non_finite_authored_interval_between_samples() {
             Vec3::ZERO,
         ]),
     });
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(
         error.contains("non-finite authored trajectory evidence in track 2"),
@@ -1042,13 +882,11 @@ fn gait_anchor_fails_closed_on_non_finite_authored_interval_between_samples() {
     );
     assert!(error.contains("hidden_nan"), "got: {error}");
     assert!(error.contains("retain source root motion"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_finite_step_turn_between_uniform_samples() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "hidden_full_turn".into();
     let mut times: Vec<f32> = (0..KEYS).map(|key| key as f32 / FPS as f32).collect();
     times[1..5].copy_from_slice(&[0.001, 0.002, 0.003, 0.004]);
@@ -1067,10 +905,7 @@ fn gait_anchor_fails_closed_on_finite_step_turn_between_uniform_samples() {
         times,
         values: TrackValues::Quats(values),
     });
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(error.contains("hidden_full_turn"), "got: {error}");
     assert!(error.contains("Hips fallback"), "got: {error}");
@@ -1081,23 +916,18 @@ fn gait_anchor_fails_closed_on_finite_step_turn_between_uniform_samples() {
     );
     assert!(error.contains("track 2, key 1"), "got: {error}");
     assert!(error.contains("retain source root motion"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_non_frame_aligned_trajectory_key() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     let mut yaw = root_yaw((0..KEYS).map(|key| {
         let theta = std::f32::consts::TAU * key as f32 / KEYS as f32;
         0.1 * theta.sin()
     }));
     yaw.times[5] += 0.001;
     clip.tracks.push(yaw);
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(
         error.contains("duplicate/non-frame-aligned whole-frame trajectory evidence"),
@@ -1105,36 +935,29 @@ fn gait_anchor_fails_closed_on_non_frame_aligned_trajectory_key() {
     );
     assert!(error.contains("track 2, key 5"), "got: {error}");
     assert!(error.contains("32 fps"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_duplicate_declared_frame_key() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     let mut yaw = root_yaw((0..KEYS).map(|key| {
         let theta = std::f32::consts::TAU * key as f32 / KEYS as f32;
         0.1 * theta.sin()
     }));
     yaw.times[5] = yaw.times[4];
     clip.tracks.push(yaw);
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(
         error.contains("duplicate/non-frame-aligned whole-frame trajectory evidence"),
         "got: {error}"
     );
     assert!(error.contains("track 2, key 5"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_sparse_frame_aligned_selected_trajectory() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     // This in-place bump is keyed on declared frames but omits the frames a
     // gait phase shift can target. Resampling it at the unchanged three key
     // times would synthesize new values instead of permuting authored keys.
@@ -1149,10 +972,7 @@ fn gait_anchor_fails_closed_on_sparse_frame_aligned_selected_trajectory() {
             Vec3::new(0.0, 1.0, 0.0),
         ]),
     });
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
     assert!(
         error.contains("incomplete whole-frame rotation evidence in track 2"),
@@ -1163,29 +983,6 @@ fn gait_anchor_fails_closed_on_sparse_frame_aligned_selected_trajectory() {
         "got: {error}"
     );
     assert!(error.contains("retain source root motion"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
-}
-
-#[test]
-fn gait_anchor_fails_closed_before_oversized_trajectory_grid_allocation() {
-    let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
-    let frames = GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES / skel.bones.len() + 1;
-    clip.name = "oversized_grid".into();
-    clip.duration_s = (frames - 1) as f64;
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, 1.0, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert!(error.contains("oversized_grid"), "got: {error}");
-    assert!(error.contains("trajectory pose samples"), "got: {error}");
-    assert!(error.contains("333334 frames x 3 bones"), "got: {error}");
-    assert!(
-        error.contains("1000000 sample safety budget"),
-        "got: {error}"
-    );
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 fn extend_skeleton_to(skeleton: &mut Skeleton, count: usize) {
@@ -1203,7 +1000,6 @@ fn extend_skeleton_to(skeleton: &mut Skeleton, count: usize) {
 fn gait_anchor_bounds_unrelated_authored_key_work_before_sampling() {
     let (mut skel, mut clip) = open_walk();
     extend_skeleton_to(&mut skel, 100);
-    let roles = roles(&skel);
     clip.name = "unrelated_key_bomb".into();
     clip.tracks.push(Track {
         bone: 99,
@@ -1212,19 +1008,14 @@ fn gait_anchor_bounds_unrelated_authored_key_work_before_sampling() {
         times: (0..20_001).map(|key| key as f32).collect(),
         values: TrackValues::Vec3s(vec![Vec3::ONE; 20_001]),
     });
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
     assert!(error.contains("2000100 pose samples"), "got: {error}");
     assert!(error.contains("sample safety budget"), "got: {error}");
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 #[test]
 fn gait_anchor_rejects_duplicate_channels_before_sampling_or_mutation() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     for _ in 0..2_001 {
         clip.tracks.push(Track {
             bone: 0,
@@ -1238,8 +1029,7 @@ fn gait_anchor_rejects_duplicate_channels_before_sampling_or_mutation() {
     let first = clip.tracks[2].key_vec3(0);
     let last = clip.tracks.last().and_then(|track| track.key_vec3(0));
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = align_in_place(&skel, &mut clip, FPS).unwrap_err();
     assert!(
         error.contains("track 3 duplicates the scale channel"),
         "got: {error}"
@@ -1253,7 +1043,6 @@ fn gait_anchor_rejects_duplicate_channels_before_sampling_or_mutation() {
 fn gait_anchor_bounds_frame_by_track_sampling_work() {
     let (mut skel, mut clip) = open_walk();
     extend_skeleton_to(&mut skel, 10_500);
-    let roles = roles(&skel);
     for bone in 0..skel.bones.len() {
         for property in [Property::Rotation, Property::Scale] {
             let values = if property == Property::Rotation {
@@ -1281,8 +1070,7 @@ fn gait_anchor_bounds_frame_by_track_sampling_work() {
     }
     let track_count = clip.tracks.len();
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = align_in_place(&skel, &mut clip, FPS).unwrap_err();
     assert!(error.contains("1008000 channel samples"), "got: {error}");
     assert!(error.contains("32 frames x 31500 tracks"), "got: {error}");
     assert_eq!(clip.tracks.len(), track_count);
@@ -1345,7 +1133,6 @@ fn gait_anchor_validates_the_whole_skeleton_and_every_metric_role() {
 fn gait_anchor_requires_a_dense_grid_for_unrelated_motion_and_exact_duration() {
     let (mut skel, mut sparse) = open_walk();
     extend_skeleton_to(&mut skel, 4);
-    let sparse_roles = roles(&skel);
     sparse.tracks.push(Track {
         bone: 3,
         property: Property::Scale,
@@ -1353,27 +1140,17 @@ fn gait_anchor_requires_a_dense_grid_for_unrelated_motion_and_exact_duration() {
         times: vec![0.0, sparse.duration_s as f32],
         values: TrackValues::Vec3s(vec![Vec3::ONE, Vec3::splat(2.0)]),
     });
-    let before = format!("{sparse:?}");
-    let error = align_gait_anchor(
-        &skel,
-        &mut sparse,
-        &sparse_roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut sparse, FPS);
     assert!(error.contains("track 2"), "got: {error}");
     assert!(
         error.contains("2 keys instead of exactly 32"),
         "got: {error}"
     );
-    assert_eq!(format!("{sparse:?}"), before);
 
     // An exempt sparse constant still gets a seconds endpoint. At frame 9
     // it outlasts the two dense tracks by one step and sets the duration.
     let fps = 30_000.0 / 1_001.0;
     let (skel, mut off_frame) = open_walk_at_fps(fps);
-    let off_frame_roles = roles(&skel);
     slice(&mut off_frame, 0.0, 9.0 / fps, fps).unwrap();
     off_frame.tracks.push(Track {
         values: TrackValues::Vec3s(vec![Vec3::Y; 2]),
@@ -1385,14 +1162,7 @@ fn gait_anchor_requires_a_dense_grid_for_unrelated_motion_and_exact_duration() {
     let endpoint = (10.0 / fps) as f32;
     assert_eq!(off_frame.tracks[0].end_time(), endpoint);
     assert_eq!(off_frame.duration_s, f64::from(endpoint.next_up()));
-    let error = align_gait_anchor(
-        &skel,
-        &mut off_frame,
-        &off_frame_roles,
-        fps,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let error = align_in_place(&skel, &mut off_frame, fps).unwrap_err();
     assert!(error.contains("key 10"), "got: {error}");
     assert!(error.contains("required frame time"), "got: {error}");
     let actual = off_frame.duration_s as f32;
@@ -1405,7 +1175,6 @@ fn gait_anchor_requires_a_dense_grid_for_unrelated_motion_and_exact_duration() {
 #[test]
 fn gait_anchor_rejects_vec3_quaternion_and_cubic_cardinality_mismatches() {
     let (skel, base) = open_walk();
-    let roles = roles(&skel);
     for (label, values, interpolation) in [
         (
             "vec3",
@@ -1435,19 +1204,15 @@ fn gait_anchor_rejects_vec3_quaternion_and_cubic_cardinality_mismatches() {
             times: (0..KEYS).map(|key| key as f32 / FPS as f32).collect(),
             values,
         });
-        let before = format!("{clip:?}");
-        let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-            .unwrap_err();
+        let error = assert_atomic_refusal(&skel, &mut clip, FPS);
         assert!(error.contains("track 2"), "{label}: {error}");
         assert!(error.contains("expected exactly"), "{label}: {error}");
-        assert_eq!(format!("{clip:?}"), before);
     }
 }
 
 #[test]
 fn interior_outliers_never_mask_endpoint_translation_or_yaw() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "outlier_mask".into();
     let mut translations = vec![Vec3::ZERO; KEYS];
     translations[10].x = 100.0;
@@ -1460,8 +1225,7 @@ fn interior_outliers_never_mask_endpoint_translation_or_yaw() {
     yaws[KEYS - 1] = 90.0f32.to_radians();
     clip.tracks.push(root_yaw(yaws));
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = align_in_place(&skel, &mut clip, FPS).unwrap_err();
     assert!(error.contains("translation 3.0000 m"), "got: {error}");
     assert!(error.contains("and yaw "), "got: {error}");
     assert!(error.contains("cap 1.000 deg"), "got: {error}");
@@ -1469,63 +1233,44 @@ fn interior_outliers_never_mask_endpoint_translation_or_yaw() {
 
 #[test]
 fn gait_anchor_pose_budget_is_inclusive_at_the_exact_cap() {
-    let (mut skel, mut at_cap) = open_walk();
+    let (mut skel, mut clip) = open_walk();
     extend_skeleton_to(&mut skel, 100);
-    let roles = roles(&skel);
-    at_cap.duration_s = 9_999.0;
-    let at_cap_error = align_gait_anchor(
-        &skel,
-        &mut at_cap,
-        &roles,
-        1.0,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
-    assert!(
-        !at_cap_error.contains("above the 1000000 sample safety budget"),
-        "exactly 1,000,000 samples must pass the budget gate: {at_cap_error}"
-    );
-    assert!(at_cap_error.contains("incomplete whole-frame"));
+    clip.duration_s = 9_999.0;
+    // Exactly 1,000,000 samples reach the next gate.
+    let error = align_in_place(&skel, &mut clip, 1.0).unwrap_err();
+    assert!(error.contains("incomplete whole-frame"), "{error}");
 
-    let (_, mut above) = open_walk();
-    above.duration_s = 10_000.0;
-    let error = align_gait_anchor(
-        &skel,
-        &mut above,
-        &roles,
-        1.0,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
-    assert!(
-        error.contains("1000100 trajectory pose samples"),
-        "got: {error}"
-    );
-    assert!(error.contains("above the 1000000 sample safety budget"));
+    // First oversized grid for a non-divisor and an exact divisor of the cap.
+    for (bones, frames) in [(3, 333_334), (100, 10_001)] {
+        let (mut skel, mut clip) = open_walk();
+        extend_skeleton_to(&mut skel, bones);
+        clip.name = "oversized_grid".into();
+        clip.duration_s = (frames - 1) as f64;
+        let error = assert_atomic_refusal(&skel, &mut clip, 1.0);
+        let work = format!(
+            "{} trajectory pose samples ({frames} frames x {bones} bones)",
+            frames * bones
+        );
+        assert!(error.contains("oversized_grid"), "{error}");
+        assert!(error.contains(&work), "{error}");
+        assert!(
+            error.contains("above the 1000000 sample safety budget"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
 fn gait_anchor_fails_closed_on_unrepresentable_trajectory_grid() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.name = "overflowing_grid".into();
-    let before = format!("{clip:?}");
-
-    let error = align_gait_anchor(
-        &skel,
-        &mut clip,
-        &roles,
-        f64::MAX,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, f64::MAX);
 
     assert!(error.contains("overflowing_grid"), "got: {error}");
     assert!(
         error.contains("sample count that cannot be represented on this platform"),
         "got: {error}"
     );
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 fn open_walk_with_motion_ancestor() -> (Skeleton, Clip) {
@@ -1576,13 +1321,9 @@ fn gait_anchor_measures_ancestor_driven_model_space_trajectory() {
                 .collect(),
         ),
     });
-    let roles = roles(&skel);
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("3.1000 m"), "got: {error}");
     assert!(error.contains("yaw 90.000 deg"), "got: {error}");
 }
@@ -1605,13 +1346,9 @@ fn gait_anchor_measures_ancestor_scale_in_model_space_trajectory() {
                 .collect(),
         ),
     });
-    let roles = roles(&skel);
-    let before = format!("{clip:?}");
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
 
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
-
-    assert_gait_refusal_is_located_and_atomic(&clip, &before, &error);
+    assert_gait_refusal_is_located(&clip, &error);
     assert!(error.contains("1.0000 m"), "got: {error}");
     assert!(error.contains("yaw 0.000 deg"), "got: {error}");
 }
@@ -1955,12 +1692,10 @@ fn cubic_ramp_track(bone: BoneId) -> Track {
 #[test]
 fn gait_anchor_refuses_mixed_interpolation_clips() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.tracks.push(cubic_ramp_track(0));
     let original = clip.clone();
 
-    let err = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let err = align_in_place(&skel, &mut clip, FPS).unwrap_err();
     assert!(err.contains("cannot gait-anchor"), "got: {err}");
     assert!(
         err.contains("track 2"),
@@ -1978,7 +1713,6 @@ fn gait_anchor_refuses_mixed_interpolation_clips() {
 #[test]
 fn gait_anchor_refuses_short_non_constant_tracks() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     let dur = clip.duration_s as f32;
     clip.tracks.push(Track {
         bone: 0,
@@ -1987,15 +1721,12 @@ fn gait_anchor_refuses_short_non_constant_tracks() {
         times: vec![0.0, dur],
         values: TrackValues::Vec3s(vec![Vec3::ONE, Vec3::splat(2.0)]),
     });
-    let before = format!("{clip:?}");
-    let error = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let error = assert_atomic_refusal(&skel, &mut clip, FPS);
     assert!(error.contains("track 2"), "got: {error}");
     assert!(
         error.contains("2 keys instead of exactly 32"),
         "got: {error}"
     );
-    assert_eq!(format!("{clip:?}"), before);
 }
 
 fn held_cubic_track(tangent: Vec3) -> Track {
@@ -2015,12 +1746,10 @@ fn held_cubic_track(tangent: Vec3) -> Track {
 #[test]
 fn gait_anchor_skips_constant_cubic_tracks() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.tracks.push(held_cubic_track(Vec3::ZERO));
     let constant_before = clip.tracks.last().unwrap().clone();
 
-    align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .expect("aligns, does not refuse");
+    align_in_place(&skel, &mut clip, FPS).expect("aligns, does not refuse");
     let constant_after = clip.tracks.last().unwrap();
     assert_eq!(
         vec3_values(&constant_before),
@@ -2032,7 +1761,6 @@ fn gait_anchor_skips_constant_cubic_tracks() {
 #[test]
 fn gait_anchor_constant_track_past_duration_cannot_change_the_rotation_period() {
     let (skel, mut control) = open_walk();
-    let roles = roles(&skel);
     let mut with_constant = control.clone();
     let held = Vec3::new(0.0, 2.0, 0.0);
     with_constant.tracks.push(Track {
@@ -2048,22 +1776,9 @@ fn gait_anchor_constant_track_past_duration_cannot_change_the_rotation_period() 
     });
     let constant_before = with_constant.tracks[2].clone();
 
-    let control_outcome = align_gait_anchor(
-        &skel,
-        &mut control,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .expect("control aligns");
-    let constant_outcome = align_gait_anchor(
-        &skel,
-        &mut with_constant,
-        &roles,
-        FPS,
-        GaitTrajectoryPolicy::InPlace,
-    )
-    .expect("an exempt constant track cannot alter the declared period");
+    let control_outcome = align_in_place(&skel, &mut control, FPS).expect("control aligns");
+    let constant_outcome = align_in_place(&skel, &mut with_constant, FPS)
+        .expect("an exempt constant track cannot alter the declared period");
 
     assert_eq!(constant_outcome.frame_offset, control_outcome.frame_offset);
     for track in 0..2 {
@@ -2088,12 +1803,10 @@ fn gait_anchor_constant_track_past_duration_cannot_change_the_rotation_period() 
 #[test]
 fn gait_anchor_refuses_cubic_with_nonzero_tangents() {
     let (skel, mut clip) = open_walk();
-    let roles = roles(&skel);
     clip.tracks.push(held_cubic_track(Vec3::X));
     let before = clip.clone();
 
-    let err = align_gait_anchor(&skel, &mut clip, &roles, FPS, GaitTrajectoryPolicy::InPlace)
-        .unwrap_err();
+    let err = align_in_place(&skel, &mut clip, FPS).unwrap_err();
     assert!(err.contains("cannot gait-anchor"), "got: {err}");
     assert!(err.contains("pelvis"), "error should name the bone: {err}");
     assert!(
