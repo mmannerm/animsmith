@@ -125,6 +125,160 @@ The Rust tests cover longer tracks, window selection, copying values and
 tangents, and failure before editing or publishing. The Kani command runs
 separately from `just gates`.
 
+## Optional Kani check for whole-key edits
+
+After the Kani setup above, run
+
+```console
+$ cargo kani -p animsmith-core --lib --harness edits_keep_whole_keys
+```
+
+A slice must keep each time paired with its authored value and both cubic
+tangents. Trimming a suffix must leave the same prefix as slicing from key
+zero. Kani checks the Rust layout methods used by these operations for
+arbitrary `usize` key counts on the target, assuming an ordered subrange
+and a representable, correctly sized value buffer.
+
+For an interval `start..end`, the stored range starts at `start * width`
+and contains `(end - start) * width` elements. Width is one for linear and
+step keys and three for cubic keys. The range contains the entire storage
+of every retained key, including both cubic tangents. Each new value index
+relative to the copied range addresses the original value, including the
+middle slot of a cubic triplet. Removing all keys from `end` onward leaves
+exactly `end` times and the prefix ending at that same storage boundary.
+
+The harness checks index and length calculations. It assumes the caller
+selects a valid interval. Rust tests exercise selection, actual buffer
+edits, error handling and the pose inside a cubic hold.
+
+## Optional Kani check for hold timing
+
+```console
+$ cargo kani -p animsmith-core --lib --harness hold_advances_or_refuses
+```
+
+Kani checks the production `hold_end` helper for any finite `f32` final
+time and arbitrary `f64` duration. The caller checks the entire timeline
+before this addition. Success requires a finite positive duration and a
+finite, strictly later time. Kani compares the
+result with the previous timestamp calculation, `last + (seconds as f32)`.
+Every valid result must survive bit-for-bit. Refusal requires a nonfinite
+or non-advancing result. The covers exercise a successful hold, a positive
+duration lost to rounding, and overflow.
+
+## Optional Kani checks for frame holds
+
+```console
+$ cargo kani -p animsmith-core --lib --harness frame_grid
+```
+
+At 30000/1001 fps, adding a rounded frame duration to the stored time
+for frame 10 lands one `f32` step before frame 11. A three-frame jump
+would also skip frames 11 and 12. On an exact grid, assembly generates
+each new key from its index using the same division and rounding as gait.
+
+- `hold_span_covers_every_frame` checks the production range against
+  wider integer arithmetic for arbitrary track lengths, frame requests,
+  growth limits and prior budget use. Given a nonempty prefix ending
+  at `k`, every requested position `j` in `1..=N` maps to `k + j`.
+  The range has exactly `N` entries. Requests that overflow or exceed
+  any of the limits fail.
+- `accepted_times_are_strict_and_unchanged` checks arbitrary `f32` pairs.
+  Each accepted time is finite, later than its finite predecessor and
+  bit-identical to the candidate. The input is already strictly ordered.
+  Each loop iteration uses the last accepted time as its predecessor,
+  so induction extends that ordering to the entire hold.
+- `bounded_products_recover_frame_count` checks the production decoder for
+  every positive index below `MAX_SAMPLES` and every `f64` product in the
+  error range derived below. The covers reach a product below the first
+  frame and both error bounds at the last frame.
+- `rounding_bounds_frame_product` derives that input range for a model of
+  all supported assembly rates. Four direct checks exercise the original
+  Rust operations for selected rate families.
+
+Run all eleven harnesses with `cargo kani -p animsmith-core --lib`.
+The range and pair arguments rely on the Rust loop visiting each index
+in order. Rust tests exercise grid selection, budget accounting across
+clips, buffer writes, flat cubic poses, atomic refusal and the published
+assembly after gait alignment.
+
+### Why the frame count round-trips
+
+A million keys include frame zero, so the positive indices are
+`1 <= n <= 999999`. Use the same stored assembly rate `0 < fps <= 1000`
+for both directions. If `t = (n as f64 / fps) as f32` is finite and gait
+receives `f64::from(t)` as the duration, it recovers exactly `n` intervals.
+
+With IEEE round-to-nearest, the relative error in the normal range is
+at most `2^-p` for `p` significand bits. In the range `[2^k, 2^(k+1))`,
+half the spacing is `2^(k-p)`, and the value is at least `2^k`.
+The index converts exactly. The quotient is at least 0.001 before
+rounding, so a finite timestamp is well above the subnormal range.
+Finiteness also rules out overflow of the division and cast.
+The division contributes at most `u = 2^-53` relative error and
+the cast at most `v = 2^-24`. Widening the timestamp back to `f64` is
+exact. Multiplication by `fps` brings the value back near `n`, safely in
+the normal range, and adds at most another `u` of relative error.
+
+For the rounded product `x = f64::from(t) * fps`, these bounds give
+
+```text
+(1 - u)^2 (1 - v) <= x / n <= (1 + u)^2 (1 + v)
+|x - n| <= n ((1 + u)^2 (1 + v) - 1) < 0.06 frame
+```
+
+This is below half a frame even at the last index. For a simpler bound
+let `e = f32::EPSILON = 2^-23`. The relative error above is less than
+`e`, so `|x - n| <= n * e`. Since `x >= n * (1 - e)`, this also fits
+gait's tolerance of `4 * e * max(1, x)`.
+
+The two Kani proofs meet at this wider interval. For positive inputs
+`FrameGrid::intervals` depends only on the rounded product.
+`bounded_products_recover_frame_count` supplies it unchanged by multiplying
+by one. The endpoints `n ± n * e` are exact in `f64` (at most 43 significant
+bits), and the margin stays below 0.12 frame.
+
+### How Kani checks the error bound
+
+[`rounding_bounds_frame_product`](crates/animsmith-core/src/transform/frame_grid/round_trip.rs)
+asserts both the 0.06-frame limit and the decoder's input interval. Its
+model uses the actual `f32` cast and integer arithmetic for the two
+binary64 operations. Connecting those operations to Rust's division
+and multiplication relies on the following IEEE round-to-nearest argument.
+
+1. Write `fps = r * 2^(a - 52)` with a 53-bit integer significand `r`.
+   Rates below `2^-128` already overflow `f32` at frame one. For the rest,
+   take `k = floor(log2(n))` and subtract one from `k - a` if the normalized
+   significand of `n` is smaller than `r`. Call this adjustment `b` (0 or 1).
+   The quotient exponent is `k - a - b`. If it exceeds 127, storage overflows.
+2. With `s = 104 - k + b` and `d = n * 2^s`, Kani checks
+   `r * 2^52 <= d < r * 2^53`. The exact quotient is
+   `(d/r) * 2^(k - a - b - 52)`. Integer division gives `d = q*r + rem`.
+   Kani varies the 53-bit quotient and every remainder below `r`
+   independently. This includes the true pair and avoids symbolic division.
+3. Compare `2*rem` with `r`, breaking ties toward even, to round the quotient
+   to `f64`. Cast to `f32`. For a finite result, express the stored time as
+   an integer `units` in steps of `2^(k - a - b - 52)`.
+4. For the true pair the exact product scaled by `2^s` is
+   `units*r = d + (units - q)*r - rem`. Kani checks the right side for
+   **every** pair. Rounding this integer to `f64` and scaling back by
+   `2^-s` rounds the product once because the scaling is exact.
+
+Kani has not proved the model equivalent to the Rust operations for every
+rate. The four `round_trip_*_fps_family` harnesses run both production
+methods directly with the significands of 24, 25, 30 and 32 fps and every
+normal binary exponent from -1022 through 9. For these 4,128 rates Kani
+also verifies that storage overflows exactly when `n >= fps * 2^128`.
+Other rates can round up to infinity just below that threshold.
+The Rust regression exercises every positive index at 30000/1001 fps,
+outside those four families.
+
+Frame zero alone gives no positive duration. A hold refuses a nonfinite
+timestamp. The assembly rate limit matters because the Rust API also permits
+higher rates that can produce subnormal times. A clip's duration can exceed
+its last grid endpoint. Gait checks the duration, authored keys and sample
+budgets separately.
+
 ## no-default-features
 
 The default CLI build includes FBX support through `ufbx` and the HTML

@@ -24,6 +24,7 @@ use animsmith_core::scale::{
     assembly_scale_compatibility_basis, plan_scale, rebase_assembly_scale_skinless_clip,
     require_assembly_scale_compatibility_with_selectors, resolve_assembly_scale_named_selector,
 };
+use animsmith_core::transform::FrameHolds;
 use animsmith_core::{Config, ToolInfo, resolve_configured_roles, sha256_hex};
 use animsmith_fbx::FbxScaleCapabilityInventory;
 use animsmith_gltf::write::WriteSummary;
@@ -2220,6 +2221,17 @@ fn assemble_inner(
     let mut output_clips = Vec::with_capacity(recipe.clips.len());
     let mut expected_rebased_clips = Vec::with_capacity(recipe.clips.len());
     let mut projected_rebased_clip_names = BTreeSet::new();
+    // Pruning samples every bone at the longest authored track length.
+    // The independent scale reference gets its own expansion budget.
+    let frame_holds = |base: &Document| {
+        if recipe.prune_constant_tracks {
+            FrameHolds::for_pose_sampling(base.skeleton.bones.len())
+        } else {
+            FrameHolds::default()
+        }
+    };
+    let mut holds = frame_holds(&base);
+    let mut rebased_holds = frame_holds(rebased_base.as_ref().unwrap_or(&base));
     for clip_recipe in &recipe.clips {
         let resolved = resolver.resolve(&clip_recipe.input).operator()?;
         if prepared_scale_inputs
@@ -2245,9 +2257,16 @@ fn assemble_inner(
             }
         }
         let source = &loaded[&resolved];
-        let staged =
-            process_clip_before_copy(source, &base, clip_recipe, recipe.fps, config, false)
-                .refusal(Stage::Transform, Kind::AssetRecipeMismatch)?;
+        let staged = process_clip_before_copy(
+            source,
+            &base,
+            clip_recipe,
+            recipe.fps,
+            config,
+            false,
+            &mut holds,
+        )
+        .refusal(Stage::Transform, Kind::AssetRecipeMismatch)?;
         let rebased = if let (Some(scale_source), Some(scale_base)) = (
             prepared_scale_inputs
                 .get(&resolved)
@@ -2262,6 +2281,7 @@ fn assemble_inner(
                     recipe.fps,
                     config,
                     true,
+                    &mut rebased_holds,
                 )
                 .refusal(Stage::Transform, Kind::AssetRecipeMismatch)?,
             )
@@ -2683,6 +2703,7 @@ fn process_clip_before_copy(
     fps: f64,
     config: &Config,
     rebased: bool,
+    holds: &mut FrameHolds,
 ) -> Result<PreparedAssemblyClip, String> {
     let context = if rebased { "rebased clip" } else { "clip" };
     ensure_unique_bones(
@@ -2703,9 +2724,9 @@ fn process_clip_before_copy(
             ));
         }
     }
-    if recipe.hold_frames > 0 {
-        animsmith_core::transform::hold_extend(&mut clip, f64::from(recipe.hold_frames) / fps);
-    }
+    holds
+        .extend(&mut clip, recipe.hold_frames, fps)
+        .map_err(|reason| format!("{context} {:?}: {reason}", clip.name))?;
     let bone_correspondence = AssemblyBoneCorrespondence::new(
         &source.skeleton,
         &base.skeleton,

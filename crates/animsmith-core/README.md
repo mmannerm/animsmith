@@ -132,8 +132,11 @@ authoritative skeleton, named-bone track stripping, optional rest-pose channel
 completion for all or an explicit base-bone selection, deterministic quaternion hemisphere cleanup, and endpoint-key
 removal. It also plans and transactionally applies exact-name node-subtree
 projection while refusing live animation, mesh, and skin references. It rejects ambiguous or missing referenced names rather than guessing
-at a retargeting relationship. For a final-pose hold, use the existing
-`animsmith_core::transform::hold_extend` helper.
+at a retargeting relationship. For a final-pose hold in seconds, use
+`animsmith_core::transform::hold_extend`. For assembly, reuse one
+`animsmith_core::transform::FrameHolds` across clips. Its `extend` method
+adds each held frame to exact zero-based grids and one seconds-based
+endpoint to other nonempty tracks.
 
 For recipe-v4 rest/bind integration, `animsmith_core::scale` also builds and
 compares versioned assembly basis records before remapping. Those records bind

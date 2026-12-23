@@ -8,6 +8,7 @@
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 /// Stable machine-readable reason a positive-uniform affine linear part failed
 /// classification.
@@ -431,6 +432,72 @@ pub enum Interpolation {
     CubicSpline,
 }
 
+impl Interpolation {
+    pub(crate) fn key_stride(self) -> usize {
+        match self {
+            Self::CubicSpline => 3,
+            Self::Linear | Self::Step => 1,
+        }
+    }
+
+    pub(crate) fn value_index(self, key: usize) -> usize {
+        let stride = self.key_stride();
+        key * stride + stride / 2
+    }
+
+    /// Stored elements for complete keys in a validated track.
+    pub(crate) fn stored_range(self, keys: Range<usize>) -> Range<usize> {
+        let stride = self.key_stride();
+        keys.start * stride..keys.end * stride
+    }
+
+    fn trimmed_lengths(self, keys: usize, remove: usize) -> (usize, usize) {
+        let kept = keys - remove;
+        (kept, self.stored_range(0..kept).end)
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn edits_keep_whole_keys() {
+    // Independent glTF layout: elements per key and offset of its value.
+    let (mode, width, offset) = match kani::any::<u8>() {
+        0 => (Interpolation::Linear, 1, 0),
+        1 => (Interpolation::Step, 1, 0),
+        _ => (Interpolation::CubicSpline, 3, 1),
+    };
+    let (n, start, end): (usize, usize, usize) = kani::any();
+    kani::assume(start <= end && end <= n && n <= usize::MAX / width);
+    let stored = n * width;
+    let range = mode.stored_range(start..end);
+    assert!(range.start <= range.end && range.end <= stored);
+    assert_eq!(range.start, start * width);
+    assert_eq!(range.len(), (end - start) * width);
+
+    // Trimming the same suffix must stop at exactly the slice's end.
+    let kept = mode.trimmed_lengths(n, n - end);
+    assert_eq!(kept, (end, range.end));
+
+    // Any retained key must still address its original value after rebasing.
+    let key: usize = kani::any();
+    if (start..end).contains(&key) {
+        let source = mode.value_index(key);
+        assert_eq!(source, key * width + offset);
+        assert!(range.start <= key * width && (key + 1) * width <= range.end);
+        assert!(range.contains(&source));
+        assert_eq!(range.start + mode.value_index(key - start), source);
+    }
+    kani::cover!(start == end && n == 0, "empty track");
+    kani::cover!(
+        width == 3 && 0 < start && start < key && key < end && end < n,
+        "interior cubic key"
+    );
+    kani::cover!(
+        width == 3 && n == usize::MAX / 3 && end == n && start <= key && key == end - 1,
+        "full-width cubic endpoint"
+    );
+}
+
 /// Storage for a track's key values.
 #[derive(Debug, Clone)]
 pub enum TrackValues {
@@ -453,6 +520,13 @@ impl TrackValues {
     /// Whether there are no stored values.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    pub(crate) fn all_finite(&self) -> bool {
+        match self {
+            Self::Vec3s(v) => v.iter().all(|x| x.is_finite()),
+            Self::Quats(v) => v.iter().all(|x| x.is_finite()),
+        }
     }
 }
 
@@ -478,32 +552,49 @@ impl Track {
         self.times.len()
     }
 
+    pub(crate) fn expected_value_count(&self) -> Option<usize> {
+        self.key_count()
+            .checked_mul(self.interpolation.key_stride())
+    }
+
+    pub(crate) fn storage_matches_property(&self) -> bool {
+        match &self.values {
+            TrackValues::Quats(_) => self.property == Property::Rotation,
+            TrackValues::Vec3s(_) => {
+                matches!(self.property, Property::Translation | Property::Scale)
+            }
+        }
+    }
+
+    /// Drop complete trailing keys. The caller establishes count <= key_count().
+    pub(crate) fn remove_suffix(&mut self, count: usize) {
+        let (keys, keep) = self.interpolation.trimmed_lengths(self.key_count(), count);
+        self.times.truncate(keys);
+        match &mut self.values {
+            TrackValues::Vec3s(v) => v.truncate(keep),
+            TrackValues::Quats(v) => v.truncate(keep),
+        }
+    }
+
     /// Validate the timeline and its storage layout without inspecting
     /// the payload. Slicing can then copy complete keys verbatim.
-    pub(crate) fn validated_key_stride(&self) -> Result<usize, TrackShapeViolation> {
+    pub(crate) fn validate_key_layout(&self) -> Result<(), TrackShapeViolation> {
         if self.times.iter().any(|time| !time.is_finite()) {
             return Err(TrackShapeViolation::NonFiniteTime);
         }
         if !self.times.is_sorted_by(|a, b| a < b) {
             return Err(TrackShapeViolation::TimesNotStrictlyIncreasing);
         }
-        let stride = match self.interpolation {
-            Interpolation::CubicSpline => 3,
-            Interpolation::Linear | Interpolation::Step => 1,
-        };
-        if self.key_count().checked_mul(stride) != Some(self.values.len()) {
+        if self.expected_value_count() != Some(self.values.len()) {
             return Err(TrackShapeViolation::ValueCountMismatch);
         }
-        Ok(stride)
+        Ok(())
     }
 
     /// Index into `values` of keyframe `k`'s value element (skips
     /// tangents for cubic tracks).
     pub fn value_index(&self, k: usize) -> usize {
-        match self.interpolation {
-            Interpolation::CubicSpline => 3 * k + 1,
-            _ => k,
-        }
+        self.interpolation.value_index(k)
     }
 
     /// Keyframe `k`'s value, for Vec3 tracks.
@@ -1595,20 +1686,11 @@ pub(crate) fn validate_track_shape(
 ) -> Result<(), DocumentShapeError> {
     let violation = if track.times.is_empty() {
         Some(TrackShapeViolation::EmptyTimes)
-    } else if let Err(violation) = track.validated_key_stride() {
+    } else if let Err(violation) = track.validate_key_layout() {
         Some(violation)
-    } else if !matches!(
-        (&track.values, track.property),
-        (
-            TrackValues::Vec3s(_),
-            Property::Translation | Property::Scale
-        ) | (TrackValues::Quats(_), Property::Rotation)
-    ) {
+    } else if !track.storage_matches_property() {
         Some(TrackShapeViolation::ValueTypeMismatchesProperty)
-    } else if match &track.values {
-        TrackValues::Vec3s(values) => values.iter().any(|value| !value.is_finite()),
-        TrackValues::Quats(values) => values.iter().any(|value| !value.is_finite()),
-    } {
+    } else if !track.values.all_finite() {
         Some(TrackShapeViolation::NonFiniteValue)
     } else {
         None
@@ -2111,36 +2193,26 @@ mod tests {
             values: TrackValues::Vec3s(vec![Vec3::ZERO, Vec3::ZERO]),
             ..valid_track()
         };
-        let wrong_linear_value_count = Track {
-            values: TrackValues::Vec3s(Vec::new()),
-            ..valid_track()
-        };
-        let excess_linear_value_count = Track {
-            values: TrackValues::Vec3s(vec![Vec3::ZERO, Vec3::ZERO]),
-            ..valid_track()
-        };
-        let wrong_step_value_count = Track {
-            interpolation: Interpolation::Step,
-            times: vec![0.0, 1.0],
-            values: TrackValues::Vec3s(vec![Vec3::ZERO]),
-            ..valid_track()
-        };
-        let excess_step_value_count = Track {
-            interpolation: Interpolation::Step,
-            values: TrackValues::Vec3s(vec![Vec3::ZERO, Vec3::ZERO]),
-            ..valid_track()
-        };
-        let wrong_cubic_value_count = Track {
-            interpolation: Interpolation::CubicSpline,
-            times: vec![0.0, 1.0],
-            values: TrackValues::Vec3s(vec![Vec3::ZERO; 4]),
-            ..valid_track()
-        };
-        let excess_cubic_value_count = Track {
-            interpolation: Interpolation::CubicSpline,
-            values: TrackValues::Vec3s(vec![Vec3::ZERO; 4]),
-            ..valid_track()
-        };
+        for (interpolation, keys, values) in [
+            (Interpolation::Linear, 1, 0),
+            (Interpolation::Linear, 1, 2),
+            (Interpolation::Step, 2, 1),
+            (Interpolation::Step, 1, 2),
+            (Interpolation::CubicSpline, 2, 4),
+            (Interpolation::CubicSpline, 1, 4),
+        ] {
+            let track = Track {
+                interpolation,
+                times: (0..keys).map(|i| i as f32).collect(),
+                values: TrackValues::Vec3s(vec![Vec3::ZERO; values]),
+                ..valid_track()
+            };
+            assert_eq!(
+                validate_document_shape(&track_document(track)),
+                Err(track_error(0, TrackShapeViolation::ValueCountMismatch)),
+                "{interpolation:?} with {keys} keys and {values} values"
+            );
+        }
         let wrong_translation_value_type = Track {
             values: TrackValues::Quats(vec![Quat::IDENTITY]),
             ..valid_track()
@@ -2331,36 +2403,6 @@ mod tests {
                 "equal times",
                 track_document(equal_times),
                 track_error(0, TrackShapeViolation::TimesNotStrictlyIncreasing),
-            ),
-            (
-                "linear value count",
-                track_document(wrong_linear_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "linear excess value count",
-                track_document(excess_linear_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "step value count",
-                track_document(wrong_step_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "step excess value count",
-                track_document(excess_step_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "cubic value count",
-                track_document(wrong_cubic_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
-            ),
-            (
-                "cubic excess value count",
-                track_document(excess_cubic_value_count),
-                track_error(0, TrackShapeViolation::ValueCountMismatch),
             ),
             (
                 "translation value type",

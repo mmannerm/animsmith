@@ -3,6 +3,9 @@
 //! removal, and gait-anchor rotation. Scope rule (DESIGN.md §1): animsmith may rewrite a clip
 //! only in ways whose correctness its own checks can verify.
 
+mod frame_grid;
+
+use self::frame_grid::{FrameGrid, advancing_time, hold_span};
 use crate::checks::constant_track::{is_constant_track, quaternion_angular_delta};
 use crate::metrics::{
     RootYawHeadingAxis, foot_cycle_metrics, horizontal_heading, select_horizontal_heading_axis,
@@ -832,19 +835,7 @@ pub fn drop_duplicate_loop_endpoint(
         return Ok(None);
     };
     for track in &mut clip.tracks {
-        let values = outcome.removed_keys_per_track
-            * if track.interpolation == Interpolation::CubicSpline {
-                3
-            } else {
-                1
-            };
-        track
-            .times
-            .truncate(track.key_count() - outcome.removed_keys_per_track);
-        match &mut track.values {
-            TrackValues::Vec3s(stored) => stored.truncate(stored.len() - values),
-            TrackValues::Quats(stored) => stored.truncate(stored.len() - values),
-        }
+        track.remove_suffix(outcome.removed_keys_per_track);
     }
     clip.duration_s = outcome.duration_after_s;
     debug_assert!(matches!(analyze_duplicate_loop_endpoint(clip), Ok(None)));
@@ -856,13 +847,7 @@ fn validate_duplicate_endpoint_track(
     track: &Track,
 ) -> Result<(), DuplicateLoopEndpointError> {
     let keys = track.key_count();
-    let expected = keys
-        * if track.interpolation == Interpolation::CubicSpline {
-            3
-        } else {
-            1
-        };
-    if track.values.len() != expected {
+    if track.expected_value_count() != Some(track.values.len()) {
         return Err(DuplicateLoopEndpointError::InvalidValueCount {
             track: index,
             key_count: keys,
@@ -870,22 +855,10 @@ fn validate_duplicate_endpoint_track(
             interpolation: track.interpolation,
         });
     }
-    if !matches!(
-        (track.property, &track.values),
-        (Property::Rotation, TrackValues::Quats(_))
-            | (
-                Property::Translation | Property::Scale,
-                TrackValues::Vec3s(_)
-            )
-    ) {
+    if !track.storage_matches_property() {
         return Err(DuplicateLoopEndpointError::InvalidValueStorage { track: index });
     }
-    if track.times.iter().any(|time| !time.is_finite())
-        || match &track.values {
-            TrackValues::Vec3s(values) => values.iter().any(|value| !value.is_finite()),
-            TrackValues::Quats(values) => values.iter().any(|value| !value.is_finite()),
-        }
-    {
+    if track.times.iter().any(|time| !time.is_finite()) || !track.values.all_finite() {
         return Err(DuplicateLoopEndpointError::NonFinite { track: Some(index) });
     }
     if track.times.windows(2).any(|window| window[1] <= window[0]) {
@@ -989,8 +962,8 @@ pub fn slice(clip: &mut Clip, start_s: f64, end_s: f64, fps: f64) -> Result<(), 
     // keys give us one contiguous range of values per surviving track.
     let mut plans = Vec::with_capacity(clip.tracks.len());
     for (index, track) in clip.tracks.iter().enumerate() {
-        let stride = track
-            .validated_key_stride()
+        track
+            .validate_key_layout()
             .map_err(|reason| format!("cannot slice track {index}: {reason}"))?;
         let keys = slice_range(&track.times, start, end, eps);
         let mut times = track.times[keys.clone()].to_vec();
@@ -999,7 +972,7 @@ pub fn slice(clip: &mut Clip, start_s: f64, end_s: f64, fps: f64) -> Result<(), 
                 "cannot slice track {index}: key times collide at f32 precision"
             ));
         }
-        plans.push((keys.start * stride..keys.end * stride, times));
+        plans.push((track.interpolation.stored_range(keys), times));
     }
     for (track, (range, times)) in clip.tracks.iter_mut().zip(plans) {
         track.times = times;
@@ -1066,53 +1039,174 @@ fn slice_preserves_strict_order() {
     );
 }
 
-/// Append one key per track duplicating its final value `hold_s`
-/// seconds after its last key (a linear hold — charge/block poses).
-/// The clip duration extends to the longest held end.
+fn hold_end(last: f32, hold_s: f64) -> Option<f32> {
+    // Seconds-based requests retain the original f32 arithmetic.
+    advancing_time(last, last + hold_s as f32)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn hold_advances_or_refuses() {
+    let (last, seconds): (f32, f64) = kani::any();
+    // validate_key_layout rejects nonfinite times before hold_end runs.
+    kani::assume(last.is_finite());
+    // Every previously valid timestamp must survive bit-for-bit.
+    let original = last + seconds as f32;
+    match hold_end(last, seconds) {
+        Some(end) => {
+            assert!(seconds.is_finite() && seconds > 0.0);
+            assert!(end.is_finite() && end > last);
+            assert_eq!(end.to_bits(), original.to_bits());
+            kani::cover!(last > 0.0, "strict extension");
+        }
+        None => {
+            assert!(!original.is_finite() || original <= last);
+            kani::cover!(
+                seconds as f32 > 0.0 && original == last,
+                "positive hold lost to rounding"
+            );
+            kani::cover!(
+                (seconds as f32).is_finite() && original == f32::INFINITY,
+                "time overflow"
+            );
+        }
+    }
+}
+
+/// Duplicate the final value of each nonempty track after `hold_s` seconds.
+/// Add the duration in `f32` to each track's end. Extend the clip duration to
+/// cover the longest held end. Cubic holds clear the previous outgoing tangent
+/// and both new tangents so the appended segment is flat.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if a hand-built track violates the loader invariant that each
-/// key has a corresponding stored value (or cubic-spline triplet).
-pub fn hold_extend(clip: &mut Clip, hold_s: f64) {
-    for track in &mut clip.tracks {
-        let Some(&last) = track.times.last() else {
-            continue;
-        };
-        let key = track.key_count() - 1;
-        track.times.push(last + hold_s as f32);
-        let value_index = track.value_index(key);
-        match &mut track.values {
-            TrackValues::Vec3s(v) => {
-                let value = v[value_index];
-                match track.interpolation {
-                    Interpolation::CubicSpline => {
-                        // Zero tangents: a flat Hermite hold. Also zero
-                        // the previous key's out-tangent so the hold
-                        // segment stays flat.
-                        v[key * 3 + 2] = glam::Vec3::ZERO;
-                        v.extend_from_slice(&[glam::Vec3::ZERO, value, glam::Vec3::ZERO]);
-                    }
-                    _ => v.push(value),
-                }
+/// Refuse a nonpositive or nonfinite hold, malformed timeline or value count,
+/// or a new key that is not finite and strictly later at `f32` precision.
+/// On error the entire clip is unchanged.
+pub fn hold_extend(clip: &mut Clip, hold_s: f64) -> Result<(), String> {
+    if !hold_s.is_finite() || hold_s <= 0.0 {
+        return Err("cannot hold: expected a positive finite duration".into());
+    }
+    apply_hold(clip, |_, last, times| append_endpoint(times, last, hold_s))
+}
+
+/// Frame-based holds for one assembly. Reuse the same instance across clips
+/// to bound the total number of newly generated grid keys.
+#[derive(Default)]
+pub struct FrameHolds {
+    generated: usize,
+    sampled_bones: usize,
+}
+
+impl FrameHolds {
+    /// Bound the extra poses required when the clip will be sampled on a
+    /// skeleton, for example during pruning. Existing keys cost no new poses.
+    pub fn for_pose_sampling(bones: usize) -> Self {
+        Self {
+            generated: 0,
+            sampled_bones: bones,
+        }
+    }
+
+    /// Append a copy of the last pose at every requested frame on tracks
+    /// with exact keys at 0, 1/fps, ..., k/fps. Other nonempty tracks get
+    /// one [seconds-based endpoint](hold_extend) after `frames / fps`.
+    /// Zero frames leave the clip unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Refuse invalid fps, malformed tracks or any unrepresentable advance.
+    /// Each extended grid and the aggregate number of new grid keys must fit
+    /// the [sample budget](GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES).
+    /// On error both the clip and the budget are unchanged.
+    pub fn extend(&mut self, clip: &mut Clip, frames: u32, fps: f64) -> Result<(), String> {
+        if frames == 0 {
+            return Ok(());
+        }
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err("cannot hold: expected a positive finite frame rate".into());
+        }
+        let grid = FrameGrid { fps };
+        let growth_limit = frame_grid::MAX_SAMPLES / self.sampled_bones.max(1);
+        let mut generated = self.generated;
+        apply_hold(clip, |track, mut last, times| {
+            if !grid.is_prefix(&track.times) {
+                return append_endpoint(times, last, f64::from(frames) / fps);
             }
+            let span = hold_span(track.key_count(), frames, generated, growth_limit)
+                .ok_or_else(|| format!(
+                    "grid sample budget exceeded by a hold of {frames} frames ({} existing keys, \
+                     {growth_limit} new frames allowed per track, {generated} new keys used, \
+                     {} maximum grid length and total new keys)",
+                    track.key_count(), frame_grid::MAX_SAMPLES
+                ))?;
+            generated += span.len();
+            for index in span {
+                last = grid
+                    .held_time(last, index)
+                    .ok_or_else(|| invalid_hold_time(last))?;
+                times.push(last);
+            }
+            Ok(())
+        })?;
+        self.generated = generated;
+        Ok(())
+    }
+}
+
+fn invalid_hold_time(last: f32) -> String {
+    format!("expected a finite time after {last} at f32 precision")
+}
+
+fn append_endpoint(times: &mut Vec<f32>, last: f32, seconds: f64) -> Result<(), String> {
+    times.push(hold_end(last, seconds).ok_or_else(|| invalid_hold_time(last))?);
+    Ok(())
+}
+
+fn apply_hold(
+    clip: &mut Clip,
+    mut plan: impl FnMut(&Track, f32, &mut Vec<f32>) -> Result<(), String>,
+) -> Result<(), String> {
+    fn append<T: Copy>(values: &mut Vec<T>, index: usize, cubic: bool, zero: T, count: usize) {
+        let value = values[index];
+        if cubic {
+            // A flat Hermite hold also clears the old outgoing tangent.
+            values[index + 1] = zero;
+            values.extend(std::iter::repeat_n([zero, value, zero], count).flatten());
+        } else {
+            values.extend(std::iter::repeat_n(value, count));
+        }
+    }
+
+    // Check every new time before editing any track. One track can advance
+    // while a later one rounds back to its final key or exceeds the budget.
+    let mut times = Vec::new();
+    let mut plans = Vec::with_capacity(clip.tracks.len());
+    for (index, track) in clip.tracks.iter_mut().enumerate() {
+        track
+            .validate_key_layout()
+            .map_err(|reason| format!("cannot hold track {index}: {reason}"))?;
+        if let Some(&last) = track.times.last() {
+            let start = times.len();
+            plan(track, last, &mut times)
+                .map_err(|reason| format!("cannot hold track {index}: {reason}"))?;
+            plans.push((track, start..times.len()));
+        }
+    }
+    for (track, range) in plans {
+        let index = track.value_index(track.key_count() - 1);
+        let cubic = track.interpolation == Interpolation::CubicSpline;
+        let count = range.len();
+        track.times.extend_from_slice(&times[range]);
+        match &mut track.values {
+            TrackValues::Vec3s(v) => append(v, index, cubic, Vec3::ZERO, count),
             TrackValues::Quats(v) => {
-                let value = v[value_index];
-                match track.interpolation {
-                    Interpolation::CubicSpline => {
-                        v[key * 3 + 2] = glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
-                        v.extend_from_slice(&[
-                            glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
-                            value,
-                            glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
-                        ]);
-                    }
-                    _ => v.push(value),
-                }
+                append(v, index, cubic, Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), count)
             }
         }
-        clip.duration_s = clip.duration_s.max((last + hold_s as f32) as f64);
+        clip.duration_s = clip.duration_s.max(f64::from(track.end_time()));
     }
+    Ok(())
 }
 
 /// Outcome of [`align_gait_anchor`].
@@ -1154,7 +1248,7 @@ pub const GAIT_ANCHOR_MAX_YAW_ACCUMULATION_DEG: f64 = 1.0;
 ///
 /// `declared frames × skeleton bones`, `declared frames × tracks`, and
 /// `maximum authored keys × skeleton bones` are checked independently.
-pub const GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES: usize = 1_000_000;
+pub const GAIT_ANCHOR_MAX_TRAJECTORY_POSE_SAMPLES: usize = frame_grid::MAX_SAMPLES;
 
 /// Binary32 comparison room for authored f32 endpoint evidence after stable
 /// binary64 measurement.
@@ -1531,22 +1625,14 @@ fn validate_gait_sampling_domain(
             ));
         }
         let key_count = track.times.len();
-        let expected_values = if track.interpolation == Interpolation::CubicSpline {
-            key_count.checked_mul(3)
-        } else {
-            Some(key_count)
-        }
-        .ok_or_else(|| {
+        let expected_values = track.expected_value_count().ok_or_else(|| {
             format!(
                 "cannot gait-anchor clip {:?}: track {track_index} value cardinality overflows",
                 clip.name
             )
         })?;
-        let (value_count, storage_matches) = match &track.values {
-            TrackValues::Vec3s(values) => (values.len(), track.property != Property::Rotation),
-            TrackValues::Quats(values) => (values.len(), track.property == Property::Rotation),
-        };
-        if value_count != expected_values || !storage_matches {
+        let value_count = track.values.len();
+        if value_count != expected_values || !track.storage_matches_property() {
             return Err(format!(
                 "cannot gait-anchor clip {:?}: track {track_index} has {key_count} times and \
                  {value_count} values for {:?} {:?}; expected exactly {expected_values} values \
@@ -1554,11 +1640,7 @@ fn validate_gait_sampling_domain(
                 clip.name, track.property, track.interpolation
             ));
         }
-        let finite_values = match &track.values {
-            TrackValues::Vec3s(values) => values.iter().all(|value| value.is_finite()),
-            TrackValues::Quats(values) => values.iter().all(|value| value.is_finite()),
-        };
-        if track.times.iter().any(|time| !time.is_finite()) || !finite_values {
+        if track.times.iter().any(|time| !time.is_finite()) || !track.values.all_finite() {
             return Err(format!(
                 "cannot gait-anchor clip {:?}: non-finite authored trajectory evidence in \
                  track {track_index}; {GAIT_TRAJECTORY_ALTERNATIVES}",
@@ -1584,43 +1666,24 @@ fn verify_trajectory_frame_grid(
     skeleton_bones: usize,
     fps: f64,
 ) -> Result<Vec<f32>, String> {
-    let intervals = clip.duration_s * fps;
-    let interval_tolerance = f64::from(f32::EPSILON) * intervals.abs().max(1.0) * 4.0;
-    let rounded_intervals = intervals.round();
-    if !fps.is_finite()
-        || fps <= 0.0
-        || !clip.duration_s.is_finite()
-        || clip.duration_s <= 0.0
-        || !intervals.is_finite()
-        || (intervals - rounded_intervals).abs() > interval_tolerance
-        || rounded_intervals < 1.0
-    {
+    let grid = FrameGrid { fps };
+    let Some(rounded_intervals) = grid.intervals(clip.duration_s) else {
         return Err(format!(
             "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
              {:?} (index {bone}) has no finite whole-frame trajectory grid at {fps} fps over \
              {:.6} s; {GAIT_TRAJECTORY_ALTERNATIVES}",
             clip.name, bone_name, clip.duration_s
         ));
-    }
-    // `usize::MAX as f64` rounds upward on 64-bit targets. Rejecting the
-    // boundary itself is the conservative checked conversion: every value
-    // admitted below it converts and still has room for the closing `+ 1`.
-    if rounded_intervals >= usize::MAX as f64 {
+    };
+    // A positive out-of-range float saturates at usize::MAX. The closing key must also fit.
+    let Some(expected_keys) = (rounded_intervals as usize).checked_add(1) else {
         return Err(format!(
             "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
              {:?} (index {bone}) has a whole-frame trajectory sample count that cannot be \
              represented on this platform; {GAIT_TRAJECTORY_ALTERNATIVES}",
             clip.name, bone_name
         ));
-    }
-    let expected_keys = (rounded_intervals as usize).checked_add(1).ok_or_else(|| {
-        format!(
-            "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
-                 {:?} (index {bone}) has a whole-frame trajectory grid whose sample count \
-                 overflows this platform; {GAIT_TRAJECTORY_ALTERNATIVES}",
-            clip.name, bone_name
-        )
-    })?;
+    };
     let pose_samples = expected_keys.checked_mul(skeleton_bones).ok_or_else(|| {
         format!(
             "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
@@ -1676,9 +1739,8 @@ fn verify_trajectory_frame_grid(
         ));
     }
 
-    let sampling_times: Vec<f32> = (0..expected_keys)
-        .map(|key| (key as f64 / fps) as f32)
-        .collect();
+    let sampling_times: Vec<f32> = (0..expected_keys).map(|key| grid.time(key)).collect();
+    let duration = clip.duration_s as f32;
     for (track_index, track) in clip.tracks.iter().enumerate() {
         if is_rotation_invariant_track(track) {
             continue;
@@ -1696,16 +1758,13 @@ fn verify_trajectory_frame_grid(
         }
         for (key, &time) in track.times.iter().enumerate() {
             let expected = sampling_times[key];
-            let grid_endpoint = ((expected_keys - 1) as f64 / fps) as f32;
-            if time != expected
-                || (key + 1 == expected_keys
-                    && (time != grid_endpoint || time != clip.duration_s as f32))
-            {
+            if time != expected || (key + 1 == expected_keys && time != duration) {
                 return Err(format!(
                     "cannot gait-anchor clip {:?} under the in-place policy: selected {role} \
                      bone {:?} (index {bone}) has duplicate/non-frame-aligned whole-frame \
                      trajectory evidence in track {track_index}, key {key}: authored time \
-                     {time:.9} s, required frame time {expected:.9} s at {fps} fps; \
+                     {time:?} s, required frame time {expected:?} s at {fps} fps, \
+                     clip duration {duration:?} s; \
                      {GAIT_TRAJECTORY_ALTERNATIVES}",
                     clip.name, bone_name
                 ));

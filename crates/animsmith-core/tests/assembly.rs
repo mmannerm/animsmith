@@ -198,17 +198,19 @@ fn hemisphere_normalization_flips_cubic_triplets_but_keeps_zero_dot_ties() {
             property: Property::Rotation,
             interpolation: Interpolation::CubicSpline,
             times: vec![0.0, 0.5, 1.0],
-            values: TrackValues::Quats(vec![qx, q, qy, -qx, -q, -qy, qy, qz, qx]),
+            // Only the middle slot changes sign. Tangents cannot decide the flip.
+            values: TrackValues::Quats(vec![qx, q, qy, qx, -q, qy, qy, qz, qx]),
         }],
     };
     assert_eq!(normalize_quaternion_hemispheres(&mut clip), 1);
     let TrackValues::Quats(values) = &clip.tracks[0].values else {
         unreachable!()
     };
-    assert_eq!(values[3], qx);
-    assert_eq!(values[4], q);
-    assert_eq!(values[5], qy);
-    assert_eq!(values[7], qz, "zero-dot tie retains its supplied sign");
+    assert_eq!(values, &[qx, q, qy, -qx, q, -qy, qy, qz, qx]);
+}
+
+fn with_zero_tangents<T: Copy>(keys: impl IntoIterator<Item = T>, zero: T) -> Vec<T> {
+    keys.into_iter().flat_map(|v| [zero, v, zero]).collect()
 }
 
 #[test]
@@ -216,17 +218,7 @@ fn removing_final_keys_keeps_cubic_alignment_and_retimes_duration() {
     let mut cubic = track(0, Property::Translation);
     cubic.interpolation = Interpolation::CubicSpline;
     cubic.times = vec![0.0, 0.5, 1.0];
-    cubic.values = TrackValues::Vec3s(vec![
-        Vec3::ZERO,
-        Vec3::X,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        Vec3::Y,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        Vec3::Z,
-        Vec3::ZERO,
-    ]);
+    cubic.values = TrackValues::Vec3s(with_zero_tangents([Vec3::X, Vec3::Y, Vec3::Z], Vec3::ZERO));
     let mut clip = Clip {
         name: "loop".into(),
         duration_s: 1.0,
@@ -248,6 +240,23 @@ fn removing_final_keys_keeps_cubic_alignment_and_retimes_duration() {
     assert_eq!(clip.tracks[2].key_count(), 1);
 }
 
+#[test]
+fn final_key_removal_preserves_the_available_prefix_of_malformed_tracks() {
+    for count in [2, 4] {
+        let mut channel = track(0, Property::Translation);
+        channel.times = vec![0.0, 0.5, 1.0];
+        channel.values = TrackValues::Vec3s(vec![Vec3::X; count]);
+        let mut clip = Clip {
+            name: "short or long".into(),
+            duration_s: 1.0,
+            tracks: vec![channel],
+        };
+        assert_eq!(remove_final_keys(&mut clip), 1);
+        assert_eq!(clip.tracks[0].times, [0.0, 0.5]);
+        assert_eq!(clip.tracks[0].values.len(), 2);
+    }
+}
+
 fn duplicate_endpoint_track(
     bone: usize,
     property: Property,
@@ -255,27 +264,17 @@ fn duplicate_endpoint_track(
 ) -> Track {
     let times = vec![0.0, 0.5, 1.0, 1.5];
     let zero_quat = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+    let rotations = [
+        Quat::IDENTITY,
+        Quat::from_rotation_x(0.4),
+        -Quat::IDENTITY,
+        Quat::IDENTITY,
+    ];
     let values = match (property, interpolation) {
-        (Property::Rotation, Interpolation::CubicSpline) => TrackValues::Quats(vec![
-            zero_quat,
-            Quat::IDENTITY,
-            zero_quat,
-            zero_quat,
-            Quat::from_rotation_x(0.4),
-            zero_quat,
-            zero_quat,
-            -Quat::IDENTITY,
-            zero_quat,
-            zero_quat,
-            Quat::IDENTITY,
-            zero_quat,
-        ]),
-        (Property::Rotation, _) => TrackValues::Quats(vec![
-            Quat::IDENTITY,
-            Quat::from_rotation_x(0.4),
-            -Quat::IDENTITY,
-            Quat::IDENTITY,
-        ]),
+        (Property::Rotation, Interpolation::CubicSpline) => {
+            TrackValues::Quats(with_zero_tangents(rotations, zero_quat))
+        }
+        (Property::Rotation, _) => TrackValues::Quats(rotations.to_vec()),
         (_, Interpolation::CubicSpline) => TrackValues::Vec3s(vec![
             Vec3::ZERO,
             Vec3::ZERO,
@@ -325,6 +324,7 @@ fn duplicate_loop_endpoint_analysis_and_drop_are_lossless_and_idempotent() {
         Some(outcome)
     );
     assert_eq!(clip.duration_s, 0.5);
+    assert_eq!(clip.tracks.len(), before.tracks.len());
     for (after, original) in clip.tracks.iter().zip(&before.tracks) {
         assert_eq!(after.times, original.times[..2]);
         match (&after.values, &original.values) {

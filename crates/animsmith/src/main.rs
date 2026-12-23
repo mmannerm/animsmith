@@ -2163,7 +2163,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     messages.push_str(&render::render_transform_slice(c, a, b));
                 }
                 if let Some(hold) = hold_extend {
-                    animsmith_core::transform::hold_extend(c, hold);
+                    animsmith_core::transform::hold_extend(c, hold)
+                        .map_err(|reason| format!("clip {:?}: {reason}", c.name))?;
                     messages.push_str(&render::render_transform_hold_extend(c, hold));
                 }
                 if drop_duplicate_loop_endpoint {
