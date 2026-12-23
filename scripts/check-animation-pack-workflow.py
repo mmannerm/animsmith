@@ -14,7 +14,7 @@ from workflow_contract import (
 )
 
 
-CHECKOUT = "actions/checkout@v7"
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"  # v7.0.1
 HEAD_REF = "${{ github.event.pull_request.head.sha || github.sha }}"
 VALIDATOR_NAME = "Validate animation-pack skill and published reports"
 BUILD_NAME = "Build checkout-matched AnimSmith validator"
@@ -141,6 +141,10 @@ def expect_rejected(label: str, text: str) -> None:
 def self_test() -> None:
     check_workflow_text(VALID_WORKFLOW, "valid fixture")
     expect_rejected(
+        "unpinned checkout fixture",
+        VALID_WORKFLOW.replace(CHECKOUT, "actions/checkout@v7"),
+    )
+    expect_rejected(
         "missing-build fixture",
         VALID_WORKFLOW.replace(
             f"      - name: {BUILD_NAME}\n        run: {BUILD_RUN}\n", ""
@@ -185,21 +189,10 @@ def self_test() -> None:
     )
     expect_rejected(
         "merge fixture",
-        """\
-base: &job-controls
-  defaults:
-    run:
-      shell: cat {0}
-jobs:
-  animation-pack:
-    <<: *job-controls
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Validate animation-pack skill and published reports
-        run: PYTHONDONTWRITEBYTECODE=1 python .agents/skills/evaluate-animation-packs/scripts/test_validators.py
-""",
+        "base: &job-controls\n  defaults:\n    run:\n      shell: cat {0}\n"
+        + VALID_WORKFLOW.replace(
+            "  animation-pack:\n", "  animation-pack:\n    <<: *job-controls\n"
+        ),
     )
     expect_rejected(
         "duplicate-key fixture",
