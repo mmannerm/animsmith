@@ -19,6 +19,12 @@ Scene assets carry triangulated meshes, skins, factor-only materials, and
 linked or embedded PNG/JPEG base-color and normal textures into the shared
 format-independent model.
 
+The loader pins the reviewed `ufbx` version because it classifies every mesh
+field. For meshes without authored normals, the parser uses per-face smoothing
+group masks. Adjacent faces with disjoint masks keep a hard edge, even when
+both masks are nonzero. Compared with older boolean smoothing, this can
+produce separate vertices along that edge.
+
 ## Importer-sensitive source facts
 
 `load_source` and `load_source_bytes` return an immutable `LoadedSource` that
