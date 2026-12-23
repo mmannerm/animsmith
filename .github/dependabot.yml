@@ -5,7 +5,7 @@
 #
 # Grouping: root-Cargo minor/patch bumps, fuzz-crate bumps, Python
 # validator updates and Action bumps each get a separate grouped PR.
-# Each major version bump in the root workspace gets its own PR.
+# Root major upgrades and ufbx updates each get their own PR.
 #
 # Commit prefixes map to the Conventional Commit types enforced by
 # lint-pr.yml: `build(deps)` for library dependencies and `ci(deps)` for
@@ -26,6 +26,9 @@ updates:
       include: scope
     groups:
       cargo-minor-patch:
+        # Even patch releases can change the parser's mesh fields.
+        exclude-patterns:
+          - "ufbx"
         update-types:
           - minor
           - patch

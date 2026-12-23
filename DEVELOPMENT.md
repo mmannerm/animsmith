@@ -37,11 +37,14 @@ That installs `sccache`, `cargo-deny`, `typos-cli`, and `cargo-llvm-cov`
 if they are missing. Cargo still works with stock defaults.
 
 The animation-pack skill gate uses PyYAML and jsonschema to validate skill
-metadata and the closed evaluation-model schema. CI uses Python 3.15. From the
-repository root, use a virtual environment to install the same package
-versions with hash checking.
+metadata and the closed evaluation-model schema. Use Python 3.11 or newer
+with wheels for the pinned packages. For the same Python minor as CI, see
+[`.github/.python-version`](.github/.python-version). From the repository
+root, set up a virtual environment and install the verified packages.
 
 ```console
+$ python3 -m venv "$HOME/.venvs/animsmith"
+$ . "$HOME/.venvs/animsmith/bin/activate"
 $ python3 -m pip install --require-hashes --only-binary=:all: -r .github/requirements.txt
 ```
 
@@ -380,8 +383,9 @@ GitHub Security tab and are outside branch protection.
 - **Dependabot** ([`.github/dependabot.yml`](.github/dependabot.yml)) opens
   weekly PRs for Cargo, Python validator packages and Actions. It groups
   minor and patch updates in the root workspace, fuzz dependencies, validator
-  packages and Actions into four separate PRs. Each major Cargo update in
-  the root workspace gets its own PR.
+  packages and Actions into four separate PRs. Major Cargo updates in the
+  root workspace and `ufbx` parser updates each get their own PR. Check
+  the parser's mesh fields and generated normals even on patch updates.
 
 ## Package Readiness
 
