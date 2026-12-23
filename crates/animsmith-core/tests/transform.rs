@@ -109,34 +109,6 @@ fn circular_delta(a: f64, b: f64) -> f64 {
 }
 
 #[test]
-fn slice_keeps_window_and_retimes() {
-    let (_, mut clip) = open_walk();
-    let original = vec3_values(&clip.tracks[0]);
-    slice(&mut clip, 0.25, 0.75, FPS).unwrap();
-
-    // The 32 fps window spans source keys 8..=24. All offsets are exact.
-    assert_eq!(clip.duration_s, 0.5);
-    let track = &clip.tracks[0];
-    assert_eq!(
-        track.times,
-        (0..=16).map(|i| i as f32 / 32.0).collect::<Vec<_>>()
-    );
-    assert_eq!(vec3_values(track), original[8..=24]);
-}
-
-#[test]
-fn hold_extend_appends_final_pose() {
-    let (_, mut clip) = open_walk();
-    let before_end = clip.tracks[0].end_time();
-    let last = clip.tracks[0].key_vec3(clip.tracks[0].key_count() - 1);
-    hold_extend(&mut clip, 1.0).unwrap();
-    let track = &clip.tracks[0];
-    assert!((track.end_time() - (before_end + 1.0)).abs() < 1e-5);
-    assert_eq!(track.key_vec3(track.key_count() - 1), last);
-    assert!((clip.duration_s - (before_end as f64 + 1.0)).abs() < 1e-5);
-}
-
-#[test]
 fn seconds_hold_preserves_a_previously_exact_endpoint() {
     let fps = 30_000.0 / 1_001.0;
     let (skel, mut clip) = open_walk_at_fps(fps);
@@ -1839,6 +1811,7 @@ fn hold_requires_a_representable_advance_on_every_track_before_editing() {
     let advance = (half_ulp as f32).next_up();
     hold_extend(&mut clip, f64::from(advance)).unwrap();
     assert_eq!(clip.tracks[0].end_time(), advance);
+    assert_eq!(vec3_values(&clip.tracks[1]), [Vec3::ZERO, Vec3::X, Vec3::X]);
     assert_eq!(clip.tracks[1].end_time(), 1.0_f32.next_up());
     assert_eq!(clip.duration_s, f64::from(1.0_f32.next_up()));
 }
@@ -1861,15 +1834,24 @@ fn slice_copies_complete_keys_and_clamps_both_boundaries() {
         interpolation: Interpolation::Step,
         ..keyed_translation(2, vec![0.30, 0.50, 0.7575])
     };
+    let yaw = root_yaw((0..KEYS).map(|i| i as f32));
+    let outside = keyed_translation(3, vec![0.0, 1.0]);
     let mut clip = Clip {
         name: "dense".into(),
         duration_s: 1.0,
-        tracks: vec![dense, cubic, tail, keyed_translation(3, vec![0.0, 1.0])],
+        tracks: vec![dense, cubic, tail, yaw, outside],
     };
 
-    slice(&mut clip, 0.25, 0.75, 30.0).unwrap();
+    // A zero-width window retains the last match, even just past the boundary.
+    let mut single = clip.clone();
+    slice(&mut single, 0.245, 0.245, FPS).unwrap();
+    assert_eq!(single.duration_s, 0.0);
+    assert_eq!(single.tracks[0].times, [0.0]);
+    assert_eq!(vec3_values(&single.tracks[0]), [2.0 * Vec3::X]);
+
+    slice(&mut clip, 0.25, 0.75, FPS).unwrap();
     assert_eq!(clip.duration_s, 0.5);
-    let [dense, cubic, tail] = &clip.tracks[..] else {
+    let [dense, cubic, tail, yaw] = &clip.tracks[..] else {
         panic!("only the track outside the window should be dropped");
     };
     assert_eq!(dense.times, [0.0, 0.4 - 0.25, 0.6 - 0.25, 0.5]);
@@ -1878,6 +1860,14 @@ fn slice_copies_complete_keys_and_clamps_both_boundaries() {
     assert_eq!(vec3_values(cubic), triplets[6..18]);
     assert_eq!(tail.times, [0.3 - 0.25, 0.25, 0.5]);
     assert_eq!(tail.key_vec3(2), Some(2.0 * Vec3::X));
+
+    // The regular 32 fps track keeps rotations 8..=24, now starting at zero.
+    assert_eq!(yaw.times.len(), 17);
+    assert_eq!(yaw.values.len(), 17);
+    for i in 0..17 {
+        assert_eq!(yaw.times[i], i as f32 / 32.0);
+        assert_eq!(yaw.key_quat(i), Some(Quat::from_rotation_y((i + 8) as f32)));
+    }
 }
 
 #[test]
@@ -1941,16 +1931,6 @@ fn slice_and_hold_reject_invalid_timing_and_mismatched_tracks() {
     refuse(&mut clip, "non_finite_time");
     clip.tracks[1].times.remove(1);
     refuse(&mut clip, "value_count_mismatch");
-}
-
-#[test]
-fn slice_keeps_a_single_frame_for_assembly() {
-    let (_, mut clip) = open_walk();
-    let held = clip.tracks[0].key_vec3(8);
-    slice(&mut clip, 0.25, 0.25, FPS).unwrap();
-    assert_eq!(clip.duration_s, 0.0);
-    assert_eq!(clip.tracks[0].times, [0.0]);
-    assert_eq!(clip.tracks[0].key_vec3(0), held);
 }
 
 fn cubic_ramp_track(bone: BoneId) -> Track {

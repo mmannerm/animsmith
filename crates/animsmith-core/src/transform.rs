@@ -1675,25 +1675,15 @@ fn verify_trajectory_frame_grid(
             clip.name, bone_name, clip.duration_s
         ));
     };
-    // `usize::MAX as f64` rounds upward on 64-bit targets. Rejecting the
-    // boundary itself is the conservative checked conversion: every value
-    // admitted below it converts and still has room for the closing `+ 1`.
-    if rounded_intervals >= usize::MAX as f64 {
+    // A positive out-of-range float saturates at usize::MAX. The closing key must also fit.
+    let Some(expected_keys) = (rounded_intervals as usize).checked_add(1) else {
         return Err(format!(
             "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
              {:?} (index {bone}) has a whole-frame trajectory sample count that cannot be \
              represented on this platform; {GAIT_TRAJECTORY_ALTERNATIVES}",
             clip.name, bone_name
         ));
-    }
-    let expected_keys = (rounded_intervals as usize).checked_add(1).ok_or_else(|| {
-        format!(
-            "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
-                 {:?} (index {bone}) has a whole-frame trajectory grid whose sample count \
-                 overflows this platform; {GAIT_TRAJECTORY_ALTERNATIVES}",
-            clip.name, bone_name
-        )
-    })?;
+    };
     let pose_samples = expected_keys.checked_mul(skeleton_bones).ok_or_else(|| {
         format!(
             "cannot gait-anchor clip {:?} under the in-place policy: selected {role} bone \
