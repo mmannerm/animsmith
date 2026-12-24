@@ -23,7 +23,7 @@ Each archive has a matching `.sha256` checksum file.
 You can also install from crates.io with Cargo:
 
 ```console
-cargo install animsmith
+cargo install animsmith --locked
 ```
 
 From a source checkout, prefix commands with `cargo run -p animsmith --`.
@@ -608,8 +608,8 @@ animsmith: animation 0 sampler 0 input for node 0 translation: accessor 0 is VEC
 The default binary enables `fbx` and `report`.
 
 ```console
-cargo install animsmith
-cargo install animsmith --no-default-features
+cargo install animsmith --locked
+cargo install animsmith --locked --no-default-features
 ```
 
 The no-default-features build has no C toolchain dependency and keeps the

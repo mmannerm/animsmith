@@ -2186,7 +2186,7 @@ fn authored_face_and_edge_payloads_are_independently_unsupported() {
 			Name: "smoothing"
 			MappingInformationType: "ByPolygon"
 			ReferenceInformationType: "Direct"
-			Smoothing: *1 { a: 1 }
+			Smoothing: *1 { a: 5 }
 		}
 "#,
         ),
@@ -2356,7 +2356,11 @@ fn authored_face_and_edge_payloads_are_independently_unsupported() {
         .expect("inspect the independently authored ufbx mesh field");
         let mesh = &parsed.meshes[0];
         match label {
-            "face-smoothing" => assert!(!mesh.face_smoothing.is_empty()),
+            "face-smoothing" => {
+                // The legacy boolean collapses distinct smoothing groups.
+                assert_eq!(mesh.face_smoothing.as_ref(), &[true]);
+                assert_eq!(mesh.face_smoothing_mask.as_ref(), &[5]);
+            }
             "face-hole" => assert!(!mesh.face_hole.is_empty()),
             "edge-visibility" => assert!(!mesh.edge_visibility.is_empty()),
             "edge-smoothing" => assert!(!mesh.edge_smoothing.is_empty()),
@@ -2408,6 +2412,49 @@ fn authored_face_and_edge_payloads_are_independently_unsupported() {
             !rest_bind_facts.unsupported_vertex_attributes_present,
             "{label}"
         );
+    }
+}
+
+#[test]
+fn generated_normals_respect_overlapping_fbx_smoothing_groups() {
+    // Equal-area triangles in the XY and XZ planes share the X edge.
+    // Only overlapping masks should let their two shared corners weld.
+    let source = std::fs::read_to_string(fixture())
+        .expect("read fixture")
+        .replace(
+            "Vertices: *9 { a: 0,0,0,100,0,0,0,100,0 }",
+            "Vertices: *12 { a: 0,0,0,100,0,0,0,100,0,0,0,100 }",
+        )
+        .replace("Indexes: *3 { a: 0,1,2 }", "Indexes: *4 { a: 0,1,2,3 }")
+        .replace("Weights: *3 { a: 1,1,1 }", "Weights: *4 { a: 1,1,1,1 }")
+        .replace(
+            "PolygonVertexIndex: *3 { a: 0,1,-3 }",
+            r#"PolygonVertexIndex: *6 { a: 0,1,-3,1,0,-4 }
+        LayerElementSmoothing: 0 {
+            Version: 102
+            Name: "smoothing"
+            MappingInformationType: "ByPolygon"
+            ReferenceInformationType: "Direct"
+            Smoothing: *2 { a: MASKS }
+        }"#,
+        );
+
+    let smooth = (Vec3::Y + Vec3::Z).normalize();
+    for (masks, vertices, first, second) in
+        [("1,2", 6, Vec3::Z, Vec3::Y), ("1,3", 4, smooth, smooth)]
+    {
+        let bytes = source.replace("MASKS", masks);
+        let doc = animsmith_fbx::load_bytes(&fixture(), bytes.as_bytes()).expect("load two faces");
+        let mesh = &doc.assets.meshes[0].primitives[0];
+        assert_eq!(mesh.positions.len(), vertices, "masks {masks}");
+        assert_eq!(mesh.indices.len(), 6);
+        let expected = [first, first, Vec3::Z, second, second, Vec3::Y];
+        for (&index, normal) in mesh.indices.iter().zip(expected) {
+            assert!(
+                mesh.normals[index as usize].distance(normal) < 1e-6,
+                "masks {masks}"
+            );
+        }
     }
 }
 

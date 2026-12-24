@@ -43,14 +43,14 @@ can verify the download.
 Or install from crates.io with Cargo:
 
 ```console
-$ cargo install animsmith
+$ cargo install animsmith --locked
 ```
 
 The default install includes FBX input and HTML reports. For a pure-Rust
 glTF-only binary with no C build step:
 
 ```console
-$ cargo install animsmith --no-default-features
+$ cargo install animsmith --locked --no-default-features
 ```
 
 For Rust pipelines, depend on the crates you need:

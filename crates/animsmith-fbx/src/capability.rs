@@ -1460,6 +1460,7 @@ fn classify_mesh_source_payload(mesh: &ufbx::Mesh) -> MeshSourcePayloadClassific
         face_material: _,
         face_group,
         face_hole,
+        face_smoothing_mask,
         edges,
         edge_smoothing,
         edge_crease,
@@ -1513,6 +1514,7 @@ fn classify_mesh_source_payload(mesh: &ufbx::Mesh) -> MeshSourcePayloadClassific
             || subdivision_result.is_some()
             || *from_tessellated_nurbs;
     let scale_invariant_conversion_facts_present = !face_smoothing.is_empty()
+        || !face_smoothing_mask.is_empty()
         || !face_group.is_empty()
         || !face_hole.is_empty()
         || !edges.is_empty()

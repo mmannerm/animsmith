@@ -92,7 +92,7 @@
     <div>
       <h1>Is this clip game-ready?</h1>
       <p>AnimSmith lints skeletal animation clips for the problems that only show up after import: popped loops, sliding feet, drifting root motion, T-posed limbs. Point it at a glTF or FBX export and get frame- and bone-level evidence in seconds: on the command line while the DCC is still open, or in CI and as a Rust library once the contract is declared.</p>
-      <pre><code>$ cargo install animsmith
+      <pre><code>$ cargo install animsmith --locked
 $ animsmith lint walk.glb</code></pre>
       <div class="ctas"><a class="btn primary" href="docs/first-lint.html">First lint in 60 seconds</a><a class="btn" href="docs/first-report.html">See a report</a></div>
     </div>
