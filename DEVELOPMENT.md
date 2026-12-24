@@ -37,16 +37,20 @@ That installs `sccache`, `cargo-deny`, `typos-cli`, and `cargo-llvm-cov`
 if they are missing. Cargo still works with stock defaults.
 
 The animation-pack skill gate uses PyYAML and jsonschema to validate skill
-metadata and the closed evaluation-model schema. Use Python 3.11 or newer
-with wheels for the pinned packages. For the same Python minor as CI, see
-[`.github/.python-version`](.github/.python-version). From the repository
-root, set up a virtual environment and install the verified packages.
+metadata and the closed evaluation-model schema. Use the Python minor in
+[`.github/.python-version`](.github/.python-version) to match CI. The lock
+is generated for Python 3.11 and later. Other interpreters need wheels for
+all the pinned packages. From the repository root, set up a virtual
+environment and install the verified packages.
 
 ```console
 $ python3 -m venv "$HOME/.venvs/animsmith"
 $ . "$HOME/.venvs/animsmith/bin/activate"
 $ python3 -m pip install --require-hashes --only-binary=:all: -r .github/requirements.txt
 ```
+
+Keep that environment active while running `just gates`. In PowerShell,
+activate it with `& "$HOME/.venvs/animsmith/Scripts/Activate.ps1"`.
 
 ## sccache
 
@@ -354,9 +358,10 @@ to `informational`. Enabling the repository on Codecov and adding the
 ## Security And Supply-Chain Scans
 
 The [audit workflow](.github/workflows/audit.yml) checks the workspace and
-the isolated Bevy probe against RustSec. Run `cargo audit` and
-`cargo audit --file tools/bevy-readback/Cargo.lock` to check both locks
-locally. `cargo deny check` applies the workspace policy.
+the isolated Bevy probe against RustSec. To run it locally, install
+`cargo-audit` separately with `cargo install cargo-audit --locked`.
+Run `cargo audit` and `cargo audit --file tools/bevy-readback/Cargo.lock`
+to check both locks. `cargo deny check` applies the workspace policy.
 
 External Actions use full commit hashes. Verify a new hash against the
 upstream repository and keep the version comment current. When updating
@@ -371,6 +376,9 @@ and regenerate the file from the repository root.
 ```console
 $ uv pip compile --upgrade --universal --python-version 3.11 --generate-hashes .github/requirements.in -o .github/requirements.txt
 ```
+
+For Dependabot updates, check that the regenerated lock retains the
+platform markers and hashes from this command.
 
 CI also runs three informational security scans that report to the
 GitHub Security tab and are outside branch protection.
