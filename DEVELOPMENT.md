@@ -355,6 +355,22 @@ to `informational`. Enabling the repository on Codecov and adding the
 `CODECOV_TOKEN` secret is a one-time maintainer step (see
 [`.github/workflows/coverage.yml`](.github/workflows/coverage.yml)).
 
+## Decoded accessor budget proof
+
+Use [Kani](https://model-checking.github.io/kani/install-guide.html)
+0.68.0 on a 64-bit host to check the decoded accessor budget.
+
+```console
+$ RUSTC_WRAPPER= cargo kani -p animsmith-gltf --lib --harness decoded_budget::proofs
+```
+
+The proof checks the initial 256 MiB budget and one charge from any valid
+prior usage for all eight decoded destination types. It uses wider arithmetic
+to verify the decision, the exact byte count and unchanged usage on refusal.
+No decoded array is allocated. Loader tests still check which arrays are
+charged and how errors reach callers. Ordinary builds and `just gates` do
+not require Kani.
+
 ## Security And Supply-Chain Scans
 
 The [audit workflow](.github/workflows/audit.yml) checks the workspace and
