@@ -36,11 +36,16 @@ $ just install-rust-tools
 That installs `sccache`, `cargo-deny`, `typos-cli`, and `cargo-llvm-cov`
 if they are missing. Cargo still works with stock defaults.
 
-The animation-pack skill gate also uses Python 3, PyYAML 6.x, and JSON Schema
-4.x to validate skill metadata and the closed evaluation-model schema:
+The animation-pack skill gate uses PyYAML and jsonschema to validate skill
+metadata and the closed evaluation-model schema. Use Python 3.11 or newer
+with wheels for the pinned packages. For the same Python minor as CI, see
+[`.github/.python-version`](.github/.python-version). From the repository
+root, set up a virtual environment and install the verified packages.
 
 ```console
-$ python3 -m pip install "PyYAML>=6,<7" "jsonschema>=4.18,<5"
+$ python3 -m venv "$HOME/.venvs/animsmith"
+$ . "$HOME/.venvs/animsmith/bin/activate"
+$ python3 -m pip install --require-hashes --only-binary=:all: -r .github/requirements.txt
 ```
 
 ## sccache
@@ -348,9 +353,27 @@ to `informational`. Enabling the repository on Codecov and adding the
 
 ## Security And Supply-Chain Scans
 
-Beyond `cargo audit` and `cargo deny` (the `audit` workflow), CI runs three
-informational security scans that report to the GitHub Security tab and are
-not wired into branch protection:
+The [audit workflow](.github/workflows/audit.yml) checks the workspace and
+the isolated Bevy probe against RustSec. Run `cargo audit` and
+`cargo audit --file tools/bevy-readback/Cargo.lock` to check both locks
+locally. `cargo deny check` applies the workspace policy.
+
+External Actions use full commit hashes. Verify a new hash against the
+upstream repository and keep the version comment current. When updating
+the animation-pack checkout step, also update the reviewed commit in
+`scripts/check-animation-pack-workflow.py`.
+
+Both validator jobs use [.github/requirements.txt](.github/requirements.txt).
+Before switching Python minors, check that the pinned packages have compatible
+wheels. To refresh the hashes, review the ranges in `.github/requirements.in`
+and regenerate the file from the repository root.
+
+```console
+$ uv pip compile --upgrade --universal --python-version 3.11 --generate-hashes .github/requirements.in -o .github/requirements.txt
+```
+
+CI also runs three informational security scans that report to the
+GitHub Security tab and are outside branch protection.
 
 - **OpenSSF Scorecard** grades repository security posture weekly and backs
   the README badge.
@@ -358,10 +381,11 @@ not wired into branch protection:
   and weekly, keeping results in the Security tab without adding another
   full-workspace compile to every PR.
 - **Dependabot** ([`.github/dependabot.yml`](.github/dependabot.yml)) opens
-  weekly PRs to bump Cargo dependencies and pinned Action versions. Minor
-  and patch Cargo bumps and Action updates are grouped into one PR each;
-  major Cargo bumps open individually so each breaking upgrade is reviewed
-  on its own.
+  weekly PRs for Cargo, Python validator packages and Actions. It groups
+  minor and patch updates in the root workspace, fuzz dependencies, validator
+  packages and Actions into four separate PRs. Major Cargo updates in the
+  root workspace and `ufbx` parser updates each get their own PR. Check
+  the parser's mesh fields and generated normals even on patch updates.
 
 ## Package Readiness
 
