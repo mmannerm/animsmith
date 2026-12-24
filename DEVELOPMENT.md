@@ -98,6 +98,42 @@ every maintained report/appendix pair. The check uses only repository-safe
 fixtures; licensed animation packs remain
 outside the repository and CI.
 
+## Optional Kani check for slice retiming
+
+To check the production Rust retiming helper with Kani, run
+
+```console
+$ cargo install --locked kani-verifier --version 0.68.0
+$ cargo kani setup
+$ cargo kani -p animsmith-core --lib --harness slice_preserves_strict_order
+```
+
+Kani checks any adjacent pair of finite, strictly increasing `f32` source
+times with any finite `f32` start and finite nonnegative `f32` duration.
+It checks the clamped offsets and proves that the outputs stay in bounds
+and cannot reverse order. Rounding or clamping can make the outputs equal.
+The helper accepts the pair exactly when the first output is strictly
+less than the second. Coverage checks exercise both a strict extension
+and an interior collision.
+
+The ordering argument extends to any finite number of retained keys.
+
+1. With zero or one key there are no adjacent pairs to check.
+2. Suppose a strictly increasing prefix ends at retimed time `a`. Every
+   time in that prefix is at most `a`. If the next pair passes, `a < b`,
+   so every time in the prefix is less than `b`. Appending `b` preserves
+   strict order.
+
+Kani checks the pair and the induction step with an arbitrary member of
+the prefix. Applying that step to the whole track relies on reading the
+Rust code. `retime_slice` transforms each key independently with the same
+start and duration, and `is_sorted_by` requires every adjacent pair to
+pass. Kani does not verify the loop for arbitrary lengths.
+
+The Rust tests cover longer tracks, window selection, copying values and
+tangents, and failure before editing or publishing. The Kani command runs
+separately from `just gates`.
+
 ## no-default-features
 
 The default CLI build includes FBX support through `ufbx` and the HTML

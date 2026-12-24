@@ -108,7 +108,9 @@ bones and ambiguous names fail rather than retarget motion. An entry may then
 apply:
 
 - `frame_window = [START, END]`: one-based, inclusive source frame endpoints at
-  `fps`, or `time_window = [START, END]` in seconds;
+  `fps`, or `time_window = [START, END]` in seconds. Both use the
+  [slice rules](cli.md) and refuse a retiming that gives two retained keys
+  the same time. A single-frame window keeps the last matching key per track.
 - `drop_closing_endpoint = true`: remove one final key from every channel;
 - `hold_frames = N`: duplicate the final pose after `N / fps` seconds;
 - `gait_anchor = true`: explicitly declare an in-place cyclic gait and run the
