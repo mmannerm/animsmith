@@ -11,8 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(fbx)* pin the reviewed parser and test smoothing group edges
-- *(fbx)* account for ufbx face smoothing masks
+- Restore fresh builds of `animsmith-fbx` and the default CLI with the new FBX smoothing mask ([#805](https://github.com/mmannerm/animsmith/pull/805)). The adapter requires exactly `ufbx 0.11.8`. Projects requiring a different 0.11 patch may need to align their dependency requirements.
+- When the importer generates normals from face groups alone, disjoint smoothing masks now keep a hard edge. This can produce additional vertices. Explicit edge smoothing takes priority.
+
+### Changed
+
+- Update the workspace lockfile for `blake3`, `libc`, `sha2`, `thiserror` and `toml`. The CLI installation examples use `--locked` to select the tested dependency set.
+- Refresh the Bevy probe lock for 0.14.2. Regenerate readbacks with the matching probe before checking their lock identity.
 
 ## [0.14.1](https://github.com/mmannerm/animsmith/compare/v0.14.0...v0.14.1) - 2026-12-18
 
