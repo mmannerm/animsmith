@@ -46,7 +46,7 @@ animsmith-report = { path = "crates/animsmith-report", version = "0.14.2" }
 animsmith-testkit = { path = "crates/animsmith-testkit" }
 # Mesh fields are classified exhaustively. Even patch releases can add fields.
 ufbx = "=0.11.8"
-glam = { version = "0.33", features = ["scalar-math", "libm"] }
+glam = { version = "0.34", features = ["scalar-math", "libm"] }
 libc = "0.2"
 libm = "0.2"
 serde = { version = "1", features = ["derive"] }
