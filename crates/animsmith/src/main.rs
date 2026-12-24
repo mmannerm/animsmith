@@ -918,7 +918,7 @@ fn preflight_report_output(
     {
         let input_identity = publish::input_identity(input)?;
         if input_identity == destination.identity()
-            || same_file_entry(input, destination.identity())?
+            || same_file_entry(&input_identity, destination.identity())?
         {
             return Err(format!("report {label} and output must be different files"));
         }
@@ -949,8 +949,14 @@ fn same_file_entry(input: &Path, destination: &Path) -> Result<bool, String> {
 }
 
 #[cfg(all(feature = "report", not(unix)))]
-fn same_file_entry(_input: &Path, _destination: &Path) -> Result<bool, String> {
-    Ok(false)
+fn same_file_entry(input_identity: &Path, destination: &Path) -> Result<bool, String> {
+    // Destination identity deliberately preserves a final symlink for rename.
+    // Follow it here too: the input itself may have been read through that link.
+    match std::fs::canonicalize(destination) {
+        Ok(target) => Ok(target == input_identity),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("cannot inspect {}: {error}", destination.display())),
+    }
 }
 
 fn finish_run(result: Result<ExitCode, String>) -> ExitCode {

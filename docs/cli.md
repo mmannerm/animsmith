@@ -176,9 +176,10 @@ structural result into a deformation claim.
 one rename. Ordinary and comparison reports, including `--evidence-only`,
 preserve their consumed primary inputs, selected or discovered config, and
 retained source sidecars. Destinations that would replace those sources are
-refused. Unix also refuses output hard links or final symlinks to a primary or
-config input; on other platforms a distinct link entry may be replaced safely
-while preserving the source. Refusal or staging/publication failure exits 2
+refused. This includes a final symlink to a primary or config input, even
+when the input itself was read through that link. Unix also refuses hard
+links to those inputs. Other platforms can safely replace a distinct hard
+link while preserving the source. Refusal or staging/publication failure exits 2
 and leaves any previous report unchanged. Published reports on Unix have mode
 `0600`, including replacements of existing reports; previous permissions are
 not preserved.

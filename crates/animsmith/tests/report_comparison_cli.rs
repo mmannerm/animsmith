@@ -131,18 +131,30 @@ fn ordinary_report_hardlink_destination_preserves_source_bytes() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn ordinary_report_refuses_symlink_aliases_without_replacing_entries() {
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, symlink};
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input.glb");
     let alias = directory.path().join("alias.glb");
     std::fs::copy(fixture(), &input).unwrap();
-    symlink(&input, &alias).unwrap();
+    if let Err(error) = symlink(&input, &alias) {
+        // Windows workstations without Developer Mode can lack this privilege.
+        #[cfg(windows)]
+        if error.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none() {
+            eprintln!("symlink creation unavailable: {error}");
+            return;
+        }
+        panic!("cannot create test symlink: {error}");
+    }
     let original = std::fs::read(&input).unwrap();
+    #[cfg(unix)]
     let inode = std::fs::metadata(&input).unwrap().ino();
-    for (source, output) in [(&input, &alias), (&alias, &input)] {
+    for (source, output) in [(&input, &alias), (&alias, &input), (&alias, &alias)] {
         let result = animsmith()
             .current_dir(directory.path())
             .arg("report")
@@ -153,6 +165,7 @@ fn ordinary_report_refuses_symlink_aliases_without_replacing_entries() {
             .unwrap();
         assert_publication_refused(&result, "different files");
         assert_file_unchanged(&input, &original);
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&input).unwrap().ino(), inode);
         assert_eq!(std::fs::read_link(&alias).unwrap(), input);
     }
