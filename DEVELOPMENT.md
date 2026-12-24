@@ -49,8 +49,8 @@ $ . "$HOME/.venvs/animsmith/bin/activate"
 $ python3 -m pip install --require-hashes --only-binary=:all: -r .github/requirements.txt
 ```
 
-Keep that environment active while running `just gates`. In PowerShell,
-activate it with `& "$HOME/.venvs/animsmith/Scripts/Activate.ps1"`.
+The example uses a POSIX shell. Keep the environment active while running
+`just gates` and check that `python3` resolves to its interpreter.
 
 ## sccache
 
