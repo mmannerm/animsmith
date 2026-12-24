@@ -46,12 +46,12 @@ animsmith-report = { path = "crates/animsmith-report", version = "0.14.2" }
 animsmith-testkit = { path = "crates/animsmith-testkit" }
 # Mesh fields are classified exhaustively. Even patch releases can add fields.
 ufbx = "=0.11.8"
-glam = { version = "0.33", features = ["scalar-math", "libm"] }
+glam = { version = "0.34", features = ["scalar-math", "libm"] }
 libc = "0.2"
 libm = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
-serde_jcs = "0.2"
+serde_jcs = "1.0"
 jsonschema = { version = "0.56", default-features = false }
 thiserror = "2"
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
@@ -63,5 +63,5 @@ clap = { version = "4", features = ["derive"] }
 toml = "1.1"
 tempfile = "3"
 rustix = { version = "1.1.6", features = ["fs"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 sha2 = "0.11"
