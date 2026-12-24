@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2](https://github.com/mmannerm/animsmith/compare/v0.14.1...v0.14.2) - 2026-12-24
+
+### Fixed
+
+- Restore fresh builds of `animsmith-fbx` and the default CLI ([#805](https://github.com/mmannerm/animsmith/pull/805)). Version 0.14.1 could fail to compile when Cargo selected `ufbx 0.11.8`, which added a mesh field. The adapter now requires that exact parser version. Projects requiring a different 0.11 patch may need to align their requirements.
+- When the importer generates normals from face groups alone, disjoint smoothing masks now keep a hard edge. This can produce additional vertices. Explicit edge smoothing takes priority.
+
+### Changed
+
+- Update `ufbx` from 0.11.3 to 0.11.8. The bundled [upstream parser](https://github.com/ufbx/ufbx/compare/v0.23.0...v0.25.0) also improves handling of truncated compressed data and checks for size overflows.
+- Update locked dependencies `blake3` 1.8.7 → 1.8.9, `libc` 0.2.189 → 0.2.191, `sha2` 0.11.0 → 0.11.3, `thiserror` and `thiserror-impl` 2.0.20 → 2.0.21, and `toml` 1.1.5 → 1.2.3.
+- The lockfile also updates `constant_time_eq` 0.4.2 → 0.6.2, `serde_spanned` and `toml_datetime` 1.1.1 → 1.1.3, `toml_parser` 1.1.3 → 1.1.7, and `toml_writer` 1.1.2 → 1.2.0. The CLI installation examples use `--locked` to select the tested dependency set.
+- Refresh the Bevy probe lock for 0.14.2. Regenerate readbacks with the matching probe before checking their lock identity.
+
+On 2026-12-24, an audit against [RustSec](https://github.com/RustSec/advisory-db/commit/16b8ab8efae40c926b5a94e9412c0475ac6dbd00) found no advisories in either the workspace or the probe lock for 0.14.1 or 0.14.2.
+
 ## [0.14.1](https://github.com/mmannerm/animsmith/compare/v0.14.0...v0.14.1) - 2026-12-18
 
 ### Security
